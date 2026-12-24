@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Team } from "../shared/settings.ts";
 import { AgentPicker } from "./agent.tsx";
-import { rowsText } from "./format.ts";
+import { raisedOf, rowsText } from "./format.ts";
 import { Button, Note, Row, useColors } from "./parts.tsx";
 
 type ReworkRow = Team["rework"]["rows"][number];
@@ -34,7 +34,7 @@ export function ReworkRows({ rows, onChange, agent, errors }: { rows: ReworkRow[
         <View style={{ gap: 8, paddingHorizontal: 12, paddingBottom: 12 }}>
           {error ? <Note tone="danger">{error}</Note> : null}
           {rows.map((row, i) => (
-            <View key={i} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.surface0 }}>
+            <View key={i} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: raisedOf(colors) }}>
               <View style={{ flexDirection: "row", alignItems: "center", paddingRight: 12 }}>
                 <View style={{ flex: 1 }}>
                   <SettingsSelect

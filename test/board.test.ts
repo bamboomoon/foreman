@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { visible, duration, timeText, trialText } from "../client/format.ts";
+import { fillOf, raisedOf, visible, duration, timeText, trialText } from "../client/format.ts";
 import { cardOf, commandsOf, labelChange } from "../server/board.ts";
 import { lastWriter } from "../server/flow.ts";
 import type { JournalEntry, Local, PullRequest, Session, Task } from "../server/model.ts";
@@ -111,6 +111,12 @@ describe("卡片上的按钮", () => {
     assert.deepEqual(press(done, "unqueue").remove, ["auto:resume"]);
     const { issue: _, ...alone } = task({ ref: "pr:9", claims: [], pr: pr() });
     assert.deepEqual(press(alone, "unqueue").remove, ["auto:pr"]);
+  });
+  it("卡片用更亮的那层底色；按钮用文字颜色叠一层，颜色写法不认识时退回主题的", () => {
+    assert.equal(raisedOf({ surface0: "#ffffff", surface2: "#f4f4f5" }), "#ffffff");
+    assert.equal(raisedOf({ surface0: "#181B1A", surface2: "#272A29" }), "#272A29");
+    assert.equal(fillOf({ foreground: "#fafafa", surface2: "#272A29" }, 6), "#fafafa0f");
+    assert.equal(fillOf({ foreground: "rgb(0, 0, 0)", surface2: "#272A29" }, 10), "#272A29");
   });
   it("试跑结果：还没读、读到了、没读成功", () => {
     const cards = [card(queued([]))!];

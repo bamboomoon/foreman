@@ -6,7 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import { boardRpc, chooseRpc, COLUMNS, commandRpc, runJobRpc, type Board, type Card, type Column, type Command, type JobCard } from "../shared/board.ts";
 import { machineSettings } from "../shared/settings.ts";
 import { scheduleText } from "../shared/jobs.ts";
-import { timeText, trialText, visible, whenText, type Filter } from "./format.ts";
+import { fillOf, raisedOf, timeText, trialText, visible, whenText, type Filter } from "./format.ts";
 import { split } from "./models.ts";
 import { Button, Note, Row, Sides, ThemeContext, useColors, usePolled, useTask } from "./parts.tsx";
 
@@ -100,7 +100,7 @@ function JobRow({ job, showRepo, openWorkspace, reload }: { job: JobCard; showRe
   const { workspaceId, last } = job;
   const now = Date.now();
   return (
-    <View style={{ gap: 6, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 8, backgroundColor: colors.surface0 }}>
+    <View style={{ gap: 6, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 8, backgroundColor: raisedOf(colors) }}>
       <Sides
         icon={<Icon name="CalendarClock" size={16} color={job.enabled ? colors.accent : colors.foregroundMuted} />}
         left={
@@ -161,9 +161,9 @@ function ColumnView({ column, count, compact, extra, children }: { column: Colum
 /** 卡片上的小标签；给了 href 就能点开 */
 function Chip({ icon, label, href }: { icon: React.ReactNode; label: string; href?: string }) {
   const colors = useColors();
-  const text = <Text numberOfLines={1} style={{ color: href ? colors.accent : colors.foreground, fontSize: 12, flexShrink: 1 }}>{label}</Text>;
+  const text = <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, flexShrink: 1 }}>{label}</Text>;
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 3, paddingHorizontal: 8, borderRadius: 999, backgroundColor: colors.surface2 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 3, paddingHorizontal: 8, borderRadius: 999, backgroundColor: fillOf(colors, 6) }}>
       {icon}
       {href ? <ExternalLink href={href}>{text}</ExternalLink> : text}
     </View>
@@ -208,7 +208,7 @@ function Chips({ all, options, value, onChange }: { all: string; options: string
         return (
           <Pressable
             key={option} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => onChange(option)}
-            style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : "transparent" }}
+            style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, borderColor: on ? colors.accent : "transparent", backgroundColor: fillOf(colors, on ? 10 : 6) }}
           >
             <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: 13 }}>{option || all}</Text>
           </Pressable>
@@ -233,7 +233,7 @@ function CardView({ card, openWorkspace, reload }: { card: Card; openWorkspace: 
   const { icon, tone } = LOOK[card.column];
   const isPr = ref.startsWith("pr:");
   return (
-    <View style={{ gap: 10, padding: 14, borderRadius: 8, backgroundColor: colors.surface0, shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 }}>
+    <View style={{ gap: 10, padding: 14, borderRadius: 8, backgroundColor: raisedOf(colors), shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 }}>
       <Pressable accessibilityRole="button" accessibilityLabel={`打开 #${card.number} 的工作区`} disabled={!open} onPress={open} style={{ gap: 6 }}>
         <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12 }}>{`${repo} › #${card.number}`}</Text>
         <View style={{ flexDirection: "row", gap: 8 }}>

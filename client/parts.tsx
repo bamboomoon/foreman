@@ -4,6 +4,7 @@ import { Icon, SettingsRow, TextInput } from "@getpaseo/plugin/client/ui";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Team } from "../shared/settings.ts";
+import { fillOf } from "./format.ts";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 
@@ -18,13 +19,12 @@ export function Button({ label, accessibilityLabel = label, onPress, disabled = 
     <Pressable
       accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
       style={({ pressed }) => ({
-        paddingVertical: 8, paddingHorizontal: 12, borderRadius: 6, borderWidth: 1,
-        borderColor: primary ? colors.accent : colors.border,
-        backgroundColor: primary ? colors.accent : pressed ? colors.surface2 : "transparent",
+        paddingVertical: 9, paddingHorizontal: 13, borderRadius: 8,
+        backgroundColor: primary ? colors.accent : fillOf(colors, pressed ? 18 : 10),
         opacity: disabled ? 0.4 : primary && pressed ? 0.85 : 1,
       })}
     >
-      <Text style={{ color: primary ? colors.accentForeground : colors.foreground, fontSize: 14 }}>{label}</Text>
+      <Text style={{ color: primary ? colors.accentForeground : colors.foreground, fontSize: 14, fontWeight: "500" }}>{label}</Text>
     </Pressable>
   );
 }

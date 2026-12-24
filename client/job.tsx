@@ -2,6 +2,7 @@
 import { SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text } from "react-native";
+import { fillOf } from "./format.ts";
 import { scheduleText } from "../shared/jobs.ts";
 import { teamSchema, type Job, type Team } from "../shared/settings.ts";
 import { AgentPicker } from "./agent.tsx";
@@ -79,7 +80,7 @@ function Day({ label, on, onPress }: { label: string; on: boolean; onPress(): vo
   return (
     <Pressable
       accessibilityRole="button" accessibilityLabel={`周${label}`} accessibilityState={{ selected: on }} onPress={onPress}
-      style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 16, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.accent : "transparent" }}
+      style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: on ? colors.accent : fillOf(colors, 10) }}
     >
       <Text style={{ color: on ? colors.accentForeground : colors.foreground, fontSize: 13 }}>{label}</Text>
     </Pressable>
