@@ -158,21 +158,37 @@ export function PageTitle({ title, back, backLabel, locked = false }: { title: s
   );
 }
 
+/** 左边图标和文字，右边状态和按钮；放不下时右边整块换到下一行。手机上只写 flexBasis 不会换行，会把文字压成一条，所以要有 minWidth */
+export const Sides = ({ icon, left, children }: { icon: React.ReactNode; left: React.ReactNode; children: React.ReactNode }) => (
+  <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 10 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 220 }}>
+      {icon}
+      <View style={{ flex: 1, gap: 2 }}>{left}</View>
+    </View>
+    <View style={{ maxWidth: "100%" }}><Row>{children}</Row></View>
+  </View>
+);
+
 /** 列表里的一行：左边名字和说明，右边按钮 */
 export function ItemRow({ icon, active, name, status, hint, error, children }: { icon: string; active: boolean; name: string; status: string; hint: string; error?: string | undefined; children: React.ReactNode }) {
   const colors = useColors();
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, paddingVertical: 12, paddingHorizontal: 16 }}>
-      <Icon name={icon} size={18} color={active ? colors.accent : colors.foregroundMuted} />
-      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 200, gap: 2 }}>
-        <Row>
-          <Text style={{ color: colors.foreground, fontSize: 14 }}>{name}</Text>
-          <Text style={{ color: active ? colors.statusSuccess : colors.statusWarning, fontSize: 12 }}>{status}</Text>
-        </Row>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{hint}</Text>
-        {error ? <Note tone="danger">{error}</Note> : null}
-      </View>
-      {children}
+    <View style={{ paddingVertical: 12, paddingHorizontal: 16 }}>
+      <Sides
+        icon={<Icon name={icon} size={18} color={active ? colors.accent : colors.foregroundMuted} />}
+        left={
+          <>
+            <Row>
+              <Text style={{ color: colors.foreground, fontSize: 14 }}>{name}</Text>
+              <Text style={{ color: active ? colors.statusSuccess : colors.statusWarning, fontSize: 12 }}>{status}</Text>
+            </Row>
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{hint}</Text>
+            {error ? <Note tone="danger">{error}</Note> : null}
+          </>
+        }
+      >
+        {children}
+      </Sides>
     </View>
   );
 }

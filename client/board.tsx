@@ -8,7 +8,7 @@ import { machineSettings } from "../shared/settings.ts";
 import { scheduleText } from "../shared/jobs.ts";
 import { timeText, trialText, visible, whenText, type Filter } from "./format.ts";
 import { split } from "./models.ts";
-import { Button, Note, Row, ThemeContext, useColors, usePolled, useTask } from "./parts.tsx";
+import { Button, Note, Row, Sides, ThemeContext, useColors, usePolled, useTask } from "./parts.tsx";
 
 export const BOARD = "board";
 
@@ -36,6 +36,9 @@ const LOOK: Record<Column, { icon: string; tone: "foregroundMuted" | "accent" | 
   done: { icon: "CircleCheck", tone: "statusSuccess", empty: "最近没有完成的单", hint: "PR 可以合并时会出现在这里" },
 };
 
+/** 手机上一次只看得到一两块，要人处理的放最前 */
+const PHONE_ORDER: Column[] = ["attention", "working", "queued", "done"];
+
 export function BoardScreen({ theme, layout, navigation }: PluginScreenProps) {
   const read = useRpc(boardRpc);
   const { data, error, reload } = usePolled(() => read({}), 5000);
@@ -44,6 +47,7 @@ export function BoardScreen({ theme, layout, navigation }: PluginScreenProps) {
   const cards = data ? visible(data.cards, filter, Date.now()) : [];
   const jobs = data?.jobs.filter((j) => !filter.repo || j.repo === filter.repo) ?? [];
   const hidden = data ? visible(data.cards, { ...filter, allDone: true }, Date.now()).length - cards.length : 0;
+  const jobList = data && jobs.length ? <Jobs jobs={jobs} showRepo={data.projects.length > 1} openWorkspace={openWorkspace} reload={reload} /> : null;
   return (
     <ThemeContext value={theme.colors}>
       <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ flexGrow: 1, gap: 16, padding: 16 }}>
@@ -53,9 +57,10 @@ export function BoardScreen({ theme, layout, navigation }: PluginScreenProps) {
         ) : (
           <>
             <Header board={data} filter={filter} setFilter={setFilter} />
-            {jobs.length ? <Jobs jobs={jobs} showRepo={data.projects.length > 1} openWorkspace={openWorkspace} reload={reload} /> : null}
+            {layout.compact ? null : jobList}
+            {layout.compact && !cards.length ? <Note>{`现在没有单。${LOOK.queued.hint}`}</Note> : null}
             <Columns compact={layout.compact}>
-              {(Object.keys(COLUMNS) as Column[]).map((column) => {
+              {(layout.compact ? PHONE_ORDER : (Object.keys(COLUMNS) as Column[])).map((column) => {
                 const own = cards.filter((c) => c.column === column);
                 return (
                   <ColumnView
@@ -67,6 +72,7 @@ export function BoardScreen({ theme, layout, navigation }: PluginScreenProps) {
                 );
               })}
             </Columns>
+            {layout.compact ? jobList : null}
           </>
         )}
       </ScrollView>
@@ -95,19 +101,22 @@ function JobRow({ job, showRepo, openWorkspace, reload }: { job: JobCard; showRe
   const now = Date.now();
   return (
     <View style={{ gap: 6, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 8, backgroundColor: colors.surface0 }}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-        <Icon name="CalendarClock" size={16} color={job.enabled ? colors.accent : colors.foregroundMuted} />
-        <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, gap: 2 }}>
-          <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>{showRepo ? `${job.name} · ${job.repo}` : job.name}</Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{`${scheduleText(job)} · ${job.next === undefined ? "已暂停" : `下次 ${whenText(job.next, now)}`}`}</Text>
-        </View>
+      <Sides
+        icon={<Icon name="CalendarClock" size={16} color={job.enabled ? colors.accent : colors.foregroundMuted} />}
+        left={
+          <>
+            <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>{showRepo ? `${job.name} · ${job.repo}` : job.name}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{`${scheduleText(job)} · ${job.next === undefined ? "已暂停" : `下次 ${whenText(job.next, now)}`}`}</Text>
+          </>
+        }
+      >
         <Text style={{ color: last ? colors[JOB_TONE[last.status]] : colors.foregroundMuted, fontSize: 12 }}>{last ? `${last.text} · ${last.by} · ${whenText(last.at, now)}` : "还没有运行过"}</Text>
         {job.issue === undefined ? null : <Chip icon={<Icon name="ScrollText" size={12} color={colors.accent} />} label="记录" href={`https://github.com/${job.repo}/issues/${job.issue}`} />}
         {workspaceId !== undefined && openWorkspace ? <Button label="打开会话" onPress={() => openWorkspace(workspaceId)} /> : null}
         {job.canRun ? (
           <Button label={task.busy ? "正在启动…" : "立即跑一次"} accessibilityLabel={`立即跑一次${job.name}`} disabled={task.busy} onPress={() => void task.run(async () => { await run({ repo: job.repo, id: job.id }); reload(); })} />
         ) : null}
-      </View>
+      </Sides>
       {task.error ? <Note tone="danger">{task.error}</Note> : null}
     </View>
   );
@@ -132,12 +141,14 @@ function ColumnView({ column, count, compact, extra, children }: { column: Colum
         {extra && !folded ? (
           <Pressable accessibilityRole="button" accessibilityLabel={extra.hint} hitSlop={8} onPress={extra.onPress}><Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{extra.label}</Text></Pressable>
         ) : null}
-        <Pressable accessibilityRole="button" accessibilityLabel={`${folded ? "展开" : "收起"}${COLUMNS[column]}`} hitSlop={8} onPress={() => setFolded(!folded)}>
-          <Icon name={folded ? "UnfoldHorizontal" : "FoldHorizontal"} size={16} color={colors.foregroundMuted} />
-        </Pressable>
+        {compact && !count ? null : (
+          <Pressable accessibilityRole="button" accessibilityLabel={`${folded ? "展开" : "收起"}${COLUMNS[column]}`} hitSlop={8} onPress={() => setFolded(!folded)}>
+            <Icon name={compact ? (folded ? "ChevronDown" : "ChevronUp") : folded ? "UnfoldHorizontal" : "FoldHorizontal"} size={16} color={colors.foregroundMuted} />
+          </Pressable>
+        )}
       </View>
-      {folded ? null : count ? children : (
-        <View style={{ alignItems: "center", gap: 8, paddingVertical: compact ? 16 : 28, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderStyle: "dashed", borderColor: colors.border }}>
+      {folded ? null : count ? children : compact ? null : (
+        <View style={{ alignItems: "center", gap: 8, paddingVertical: 28, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderStyle: "dashed", borderColor: colors.border }}>
           <Icon name={icon} size={22} color={colors.foregroundMuted} />
           <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600", textAlign: "center" }}>{empty}</Text>
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18, textAlign: "center" }}>{hint}</Text>
@@ -235,7 +246,7 @@ function CardView({ card, openWorkspace, reload }: { card: Card; openWorkspace: 
         {card.hints.map((hint) => <Note key={hint} tone="warning">{hint}</Note>)}
       </Pressable>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {card.models.map((m) => <Chip key={m} icon={<ProviderIcon provider={split(m).provider} size={12} />} label={split(m).model || m} />)}
+        {card.models.map((m) => <Chip key={m} icon={<ProviderIcon provider={split(m).provider} size={12} color={colors.foreground} />} label={split(m).model || m} />)}
         {isPr ? null : <Chip icon={<Icon name="CircleDot" size={12} color={colors.accent} />} label="Issue" href={card.url} />}
         {card.pr ? <Chip icon={<Icon name="GitPullRequest" size={12} color={colors.accent} />} label={`PR #${card.pr.number}`} href={card.pr.url} /> : null}
         {card.machine ? <Chip icon={<Icon name="Monitor" size={12} color={colors.foregroundMuted} />} label={card.machine.mine ? "本机" : card.machine.name} /> : null}
