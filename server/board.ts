@@ -12,9 +12,11 @@ export interface CardInput {
   project: { repo: string; settings: FlowSettings; dryRun: boolean };
   snapshot: Snapshot;
   observed: Observed;
+  /** 只读试跑时，启用后会做什么 */
+  intent?: string;
 }
 
-export function cardOf({ project, snapshot, observed }: CardInput, ctx: { machine: string; now: Time; paused: boolean }): Card | undefined {
+export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: { machine: string; now: Time; paused: boolean }): Card | undefined {
   const { task, title, url, prUrl } = snapshot;
   const place = placeOf(task, project.settings, observed.local.sessions);
   if (!place) return undefined;
@@ -35,6 +37,7 @@ export function cardOf({ project, snapshot, observed }: CardInput, ctx: { machin
     ...(pr && prUrl && { pr: { number: pr.number, url: prUrl } }),
     ...place,
     hints: hintsOf(task, sessions, ctx),
+    ...(intent && { plan: intent }),
     models: mine ? [...new Set(sessions.filter((s) => s.state === "running").map((s) => info(s).model).filter(Boolean))] : [],
     ...(owned && { machine: { name: claim.name ?? claim.machine.slice(0, 8), mine } }),
     ...(mine && observed.view && { workspaceId: observed.view.workspaceId }),

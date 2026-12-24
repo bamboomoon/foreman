@@ -22,6 +22,8 @@ const cardSchema = z.object({
   /** 停下时要人做什么 */
   todo: z.string().optional(),
   hints: z.array(z.string()),
+  /** 只读试跑：启用后会做什么；现在没事可做就没有 */
+  plan: z.string().optional(),
   /** 正在跑的会话用的模型，只有本机的单才有 */
   models: z.array(z.string()),
   machine: z.object({ name: z.string(), mine: z.boolean() }).optional(),
@@ -59,7 +61,14 @@ const boardSchema = z.object({
   readAt: z.number(),
   used: z.number(),
   total: z.number().optional(),
-  projects: z.array(z.object({ repo: z.string(), dryRun: z.boolean(), paused: z.boolean(), used: z.number(), limit: z.number().optional() })),
+  projects: z.array(z.object({
+    repo: z.string(),
+    paused: z.boolean(),
+    used: z.number(),
+    limit: z.number().optional(),
+    /** 只读试跑才有。readAt 是最近一次读到的时间，还没读过就没有 */
+    trial: z.object({ readAt: z.number().optional(), error: z.string().optional() }).optional(),
+  })),
   cards: z.array(cardSchema),
   jobs: z.array(jobCardSchema),
 });

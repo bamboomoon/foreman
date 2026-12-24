@@ -7,6 +7,7 @@ import { createIssueRpc, inspectRpc, readTeamRpc } from "../shared/rpc.ts";
 import type { ProjectEntry } from "../shared/settings.ts";
 import { Button, Note, NumberField, PageTitle, Row, TextField, useColors, useTask } from "./parts.tsx";
 import { TeamSettings } from "./team.tsx";
+import { Trial } from "./trial.tsx";
 
 export const MODES: { label: string; value: ProjectEntry["mode"] }[] = [
   { label: "停用", value: "off" },
@@ -82,7 +83,7 @@ export function ProjectPage({ project, problem, save, back }: {
     <>
       <SettingsSection title="本机">
         <SettingsCard>
-          <SettingsSelect label="运行方式" hint="只读试跑：只记录打算做什么，什么都不写" value={mode} options={MODES} onValueChange={(m) => void setMode(m)} disabled={task.busy} />
+          <SettingsSelect label="运行方式" hint="只读试跑：读一遍，在下面列出启用后会做什么，什么都不改" value={mode} options={MODES} onValueChange={(m) => void setMode(m)} disabled={task.busy} />
           <NumberField label="同时最多几张单" hint="空着表示只受本机合计上限限制" value={limit} onChange={setLimit} />
           {Object.is(limit, project.limit) ? null : <SettingsAction label="上限改了，还没保存" actionLabel="保存" disabled={task.busy} onPress={() => void saveLimit()} />}
           <SettingsSwitch label="参与定时任务" hint="关掉后，这台机器不去抢定时任务" value={project.jobs} onValueChange={(jobs) => void task.run(() => save({ ...project, jobs }))} disabled={task.busy} />
@@ -90,6 +91,7 @@ export function ProjectPage({ project, problem, save, back }: {
         {task.error ? <Note tone="danger">{task.error}</Note> : null}
         {task.busy ? <Note>正在处理…</Note> : null}
       </SettingsSection>
+      {mode === "dry" ? <Trial project={project} problem={problem} /> : null}
       <SettingsSection title="设置 Issue">
         {issue === undefined ? (
           <>

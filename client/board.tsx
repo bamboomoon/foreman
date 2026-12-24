@@ -6,7 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import { boardRpc, chooseRpc, COLUMNS, commandRpc, runJobRpc, type Board, type Card, type Column, type Command, type JobCard } from "../shared/board.ts";
 import { machineSettings } from "../shared/settings.ts";
 import { scheduleText } from "../shared/jobs.ts";
-import { timeText, visible, whenText, type Filter } from "./format.ts";
+import { timeText, trialText, visible, whenText, type Filter } from "./format.ts";
 import { split } from "./models.ts";
 import { Button, Note, Row, ThemeContext, useColors, usePolled, useTask } from "./parts.tsx";
 
@@ -169,7 +169,8 @@ function Header({ board, filter, setFilter }: { board: Board; filter: Filter; se
   const toggle = () => task.run(async () => {
     if (!ready || !(await ready.save({ ...ready.values, paused: !paused }, ready.revision))) throw new Error("没保存成功，再试一次");
   });
-  const flags = board.projects.flatMap((p) => [...(p.dryRun ? [`${p.repo} 只读试跑`] : []), ...(p.paused ? [`${p.repo} 开发流程已暂停`] : [])]);
+  const flags = board.projects.flatMap((p) => (p.paused ? [`${p.repo} 开发流程已暂停`] : []));
+  const trials = board.projects.flatMap((p) => (p.trial ? [{ repo: p.repo, ...trialText(p.trial, board.cards.filter((c) => c.repo === p.repo), Date.now()) }] : []));
   return (
     <View style={{ gap: 10 }}>
       <Row>
@@ -179,6 +180,7 @@ function Header({ board, filter, setFilter }: { board: Board; filter: Filter; se
         {paused ? <Note tone="warning">已暂停：不开始新单，也不开新会话</Note> : null}
         {flags.map((f) => <Note key={f} tone="warning">{f}</Note>)}
       </Row>
+      {trials.map(({ repo, text, tone }) => <Note key={repo} tone={tone}>{`${repo} 只读试跑：${text}`}</Note>)}
       {task.error ? <Note tone="danger">{task.error}</Note> : null}
       {board.projects.length > 1 ? <Chips all="全部项目" options={board.projects.map((p) => p.repo)} value={filter.repo} onChange={(repo) => setFilter({ ...filter, repo })} /> : null}
       {machines.length > 1 ? <Chips all="全部机器" options={machines} value={filter.machine} onChange={(machine) => setFilter({ ...filter, machine })} /> : null}
@@ -228,6 +230,7 @@ function CardView({ card, openWorkspace, reload }: { card: Card; openWorkspace: 
           <Text style={{ flex: 1, color: colors.foreground, fontSize: 15, fontWeight: "600", lineHeight: 21 }}>{card.title}</Text>
         </View>
         <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 19 }}>{card.step}</Text>
+        {card.plan ? <Note tone="success">{`启用后会：${card.plan}`}</Note> : null}
         {card.todo ? <Note tone="warning">{`需要你：${card.todo}，再点“继续”`}</Note> : null}
         {card.hints.map((hint) => <Note key={hint} tone="warning">{hint}</Note>)}
       </Pressable>

@@ -138,6 +138,38 @@ describe("调度循环", () => {
     await e.tick();
     assert.deepEqual(logs.slice(1), ["[只读] o/r issue:2 认领第 1 轮"]);
   });
+  it("只读试跑在面板上写明读到了、启用后会做什么；读不到时写原因，留着上次的时间", async () => {
+    const w = new World();
+    w.queued(1);
+    w.queued(2).issue!.dependencies = [{ number: 1, open: true, notPlanned: false, doneLabel: false, claimed: true, pr: "none" }];
+    const going = w.queued(3);
+    going.issue!.labels = { "auto:in-progress": 1 };
+    going.claims.push({ id: 1, machine: "m", name: "机器", round: 1, fresh: true, since: 1, at: 1 });
+    w.locals.set("issue:3", { sessions: [], workspace: { clean: true, base: "ready" } });
+    const e = engine([w.project({ dryRun: true })]);
+    await e.tick();
+    const { cards, projects, used } = e.board();
+    assert.deepEqual(cards.map((c) => [c.ref, c.plan]).sort(), [["issue:1", "领下这张单，开始做"], ["issue:2", undefined], ["issue:3", "开会话：开发（a/m）"]]);
+    const { readAt } = projects[0]!.trial!;
+    assert.ok(readAt);
+    assert.deepEqual([projects[0]!.trial, used], [{ readAt }, 0]);
+    w.broken.add("list");
+    await e.tick();
+    assert.deepEqual(e.board().projects[0]!.trial, { readAt, error: "list 失败" });
+    assert.equal(e.board().cards.length, 3);
+    w.broken = new Set(["read issue:2"]);
+    await e.tick();
+    assert.equal(e.board().projects[0]!.trial!.error, "#2 没读到：读不到");
+    assert.deepEqual(w.calls, []);
+  });
+  it("启用的项目不带试跑结果", async () => {
+    const w = new World();
+    w.queued(1);
+    const e = engine([w.project()]);
+    await e.tick();
+    assert.equal(e.board().projects[0]!.trial, undefined);
+    assert.equal(e.board().cards[0]!.plan, undefined);
+  });
   it("试跑的项目不占真正的名额，读不到也不影响启用的项目", async () => {
     const live = new World("o/live");
     const dry = new World("o/dry");

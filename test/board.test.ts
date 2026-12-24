@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { visible, duration, timeText } from "../client/format.ts";
+import { visible, duration, timeText, trialText } from "../client/format.ts";
 import { cardOf, commandsOf, labelChange } from "../server/board.ts";
 import { lastWriter } from "../server/flow.ts";
 import type { JournalEntry, Local, PullRequest, Session, Task } from "../server/model.ts";
@@ -111,6 +111,12 @@ describe("卡片上的按钮", () => {
     assert.deepEqual(press(done, "unqueue").remove, ["auto:resume"]);
     const { issue: _, ...alone } = task({ ref: "pr:9", claims: [], pr: pr() });
     assert.deepEqual(press(alone, "unqueue").remove, ["auto:pr"]);
+  });
+  it("试跑结果：还没读、读到了、没读成功", () => {
+    const cards = [card(queued([]))!];
+    assert.equal(trialText({}, [], NOW).text, "正在读…");
+    assert.match(trialText({ readAt: NOW }, cards, NOW).text, /^今天 .+ 读到 1 张没做完的单，什么都没改$/);
+    assert.match(trialText({ readAt: NOW, error: "没登录" }, cards, NOW).text, /^没读成功：没登录。上次 今天/);
   });
   it("只读试跑的项目没有按钮", () => assert.deepEqual(card(task(), undefined, { dryRun: true })!.commands, []));
 });

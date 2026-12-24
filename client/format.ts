@@ -1,5 +1,5 @@
 /** 面板上的文字和筛选，不依赖界面 */
-import type { Card } from "../shared/board.ts";
+import type { Board, Card } from "../shared/board.ts";
 import type { Team } from "../shared/settings.ts";
 import { split } from "./models.ts";
 
@@ -30,6 +30,14 @@ export function whenText(at: number, now: number): string {
   if (day(at) === day(now + DAY)) return `明天 ${time}`;
   if (day(at) === day(now - DAY)) return `昨天 ${time}`;
   return `${new Date(at).getMonth() + 1}月${new Date(at).getDate()}日 ${time}`;
+}
+
+/** 只读试跑读得怎么样 */
+export function trialText({ readAt, error }: NonNullable<Board["projects"][number]["trial"]>, cards: Card[], now: number): { text: string; tone: "muted" | "success" | "danger" } {
+  const count = cards.filter((c) => c.column !== "done").length;
+  const read = readAt === undefined ? "" : `${whenText(readAt, now)} 读到 ${count} 张没做完的单，什么都没改`;
+  if (error) return { text: [`没读成功：${error}`, read && `上次 ${read}`].filter(Boolean).join("。"), tone: "danger" };
+  return read ? { text: read, tone: "success" } : { text: "正在读…", tone: "muted" };
 }
 
 export interface Filter { repo: string; machine: string; allDone: boolean }

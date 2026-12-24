@@ -57,6 +57,18 @@ interface Item {
   ref: Ref;
   snapshot: Snapshot;
   observed: Observed;
+  /** 只读试跑时，启用后会做什么，给面板看 */
+  intent?: string;
+}
+
+interface ReadResult {
+  project: Project;
+  items: Item[];
+  /** 每张单都读到了 */
+  complete: boolean;
+  /** 单子的列表读到了 */
+  listed: boolean;
+  error?: string;
 }
 
 /** 读取 → 计算 → 执行。做什么由 flow 和 scheduler 决定，这里只照做。 */
@@ -67,6 +79,8 @@ export class Engine {
   /** 只读试跑时每张单上次的打算，没变就不重复记 */
   private readonly plans = new Map<string, string>();
   private planning = new Map<string, string[]>();
+  /** 只读试跑的项目最近一次读得怎么样 */
+  private readonly trials = new Map<string, { readAt?: number; error?: string }>();
   private setup?: Setup;
   /** 每张单最近一次读到的样子，给面板看 */
   private readonly seen = new Map<string, Item>();
@@ -92,7 +106,7 @@ export class Engine {
   }
 
   /** 没读全的项目留着上次看到的单，免得面板上一闪一闪 */
-  private remember(setup: Setup, results: { project: Project; items: Item[]; complete: boolean }[]): void {
+  private remember(setup: Setup, results: ReadResult[]): void {
     for (const [key, item] of this.seen) {
       const result = results.find((r) => r.project.repo === item.project.repo);
       if (!result || result.complete) this.seen.delete(key);
@@ -100,6 +114,12 @@ export class Engine {
     }
     for (const { items } of results) for (const item of items) this.seen.set(keyOf(item), item);
     if (setup.projects.length) this.readAt = Date.now();
+    for (const { project, listed, error } of results) {
+      const readAt = listed ? Date.now() : this.trials.get(project.repo)?.readAt;
+      if (project.dryRun) this.trials.set(project.repo, { ...(readAt !== undefined && { readAt }), ...(error && { error }) });
+      else this.trials.delete(project.repo);
+    }
+    for (const repo of this.trials.keys()) if (!setup.projects.some((p) => p.repo === repo)) this.trials.delete(repo);
   }
 
   board(now = Date.now()): Board {
@@ -112,7 +132,8 @@ export class Engine {
       used: mine.length,
       ...(total !== undefined && { total }),
       projects: projects.map((p) => ({
-        repo: p.repo, dryRun: p.dryRun, paused: p.paused, used: mine.filter((i) => i.project === p).length, ...(p.limit !== undefined && { limit: p.limit }),
+        repo: p.repo, paused: p.paused, used: mine.filter((i) => i.project === p).length, ...(p.limit !== undefined && { limit: p.limit }),
+        ...(p.dryRun && { trial: this.trials.get(p.repo) ?? {} }),
       })),
       cards: items.flatMap((item) => cardOf(item, { machine: machine.id, now, paused: paused || item.project.paused }) ?? []),
       jobs: this.periodic.cards(projects, now),
@@ -166,7 +187,7 @@ export class Engine {
   private async round(): Promise<void> {
     const setup = (this.setup = await this.o.load());
     this.planning = new Map();
-    const results = await Promise.all(setup.projects.map(async (project) => ({ project, ...(await this.readProject(project)) })));
+    const results = await Promise.all(setup.projects.map(async (project): Promise<ReadResult> => ({ project, ...(await this.readProject(project)) })));
     const items = results.flatMap((r) => r.items);
     this.remember(setup, results);
     const granted = new Set<string>();
@@ -200,13 +221,14 @@ export class Engine {
     }
   }
 
-  private async readProject(project: Project): Promise<{ items: Item[]; complete: boolean }> {
+  private async readProject(project: Project): Promise<Omit<ReadResult, "project">> {
     try {
       // 只读试跑不更新本地仓库
       if (!project.dryRun) await project.sessions.refresh();
       const refs = [...new Set([...(await project.forge.list()), ...(await project.sessions.refs())])];
       const items: Item[] = [];
       let complete = true;
+      const failed: string[] = [];
       await each(refs, 4, async (ref) => {
         try {
           const item = await this.read(project, ref);
@@ -214,13 +236,14 @@ export class Engine {
           else complete = false;
         } catch (error) {
           complete = false;
+          failed.push(`#${ref.split(":")[1]} 没读到：${messageOf(error)}`);
           this.o.log(`${project.repo} ${ref} 读取失败：${messageOf(error)}`);
         }
       });
-      return { items, complete };
+      return { items, complete, listed: true, ...(failed.length && { error: failed.join("；") }) };
     } catch (error) {
       this.o.log(`${project.repo} 读取失败：${messageOf(error)}`);
-      return { items: [], complete: false };
+      return { items: [], complete: false, listed: false, error: messageOf(error) };
     }
   }
 
@@ -242,7 +265,10 @@ export class Engine {
       const item = items.find((i) => keyOf(i) === ref)!;
       if (paused || item.project.paused) continue;
       this.say(item, `认领第 ${offer.round} 轮`);
-      if (item.project.dryRun) continue;
+      if (item.project.dryRun) {
+        item.intent = "领下这张单，开始做";
+        continue;
+      }
       await this.guard(item, async () => {
         await item.project.forge.claim(item.ref, machine, offer);
         claimed.push(item);
@@ -286,7 +312,10 @@ export class Engine {
         if (!(await this.allowed(item, action))) return;
         await this.perform(item, action);
       }
-      if (project.dryRun) return;
+      if (project.dryRun) {
+        item.intent = intentOf(actions, snapshot.task);
+        return;
+      }
       const next = await this.read(project, item.ref);
       if (!next) return;
       Object.assign(item, next);
@@ -418,6 +447,18 @@ function describe(action: Action): string {
     case "append": return `记录 ${JSON.stringify(action.entry)}`;
     default: return JSON.stringify(action);
   }
+}
+
+/** 只读试跑时给人看的打算：开会话最要紧，没有才说别的 */
+function intentOf(actions: Action[], task: Task): string {
+  const work = actions.flatMap((a) =>
+    a.type === "start" ? [`开会话：${titleOf(a.key, task, a.reviewer)}（${a.agent.model}）`] : a.type === "send" ? [`接着原来的会话：${titleOf(a.key, task)}`] : []);
+  if (work.length) return work.join("；");
+  const has = (type: Action["type"]) => actions.some((a) => a.type === type);
+  if (has("archive")) return "归档工作区";
+  if (has("prepare-base")) return "准备工作区";
+  if (has("stop")) return "停掉会话";
+  return "更新标签和进度记录";
 }
 
 /** key 形如 issue:7/1/review/0/<head>/first/甲/0 */
