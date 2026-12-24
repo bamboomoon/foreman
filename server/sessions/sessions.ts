@@ -1,0 +1,73 @@
+import type { Snapshot } from "../forge/forge.ts";
+import type { Agent, Local, Ref, Session, Time } from "../model.ts";
+
+export interface Base {
+  /** PR 要指向的分支 */
+  target: string;
+  /** 还没合进来的前置分支 */
+  unmerged: string[];
+}
+
+export interface Observed {
+  local: Local;
+  base?: Base;
+  /** 用完额度的账号和恢复时间 */
+  quota: Record<string, Time>;
+  /** 只用来显示 */
+  view?: { workspaceId: string; sessions: Record<string, { title: string; model: string }> };
+}
+
+export interface Launch {
+  key: string;
+  role: Session["role"];
+  agent: Agent;
+  reviewer?: string;
+  head?: string;
+  title: string;
+  text: string;
+}
+
+/** 定时任务的一次运行，记在 Paseo 工作区上；任务后来改了或删了，也能靠它收尾 */
+export interface RunMark {
+  job: string;
+  name: string;
+  /** 记录 Issue */
+  issue: number;
+  slot: Time;
+  head: string;
+  timeout: Time;
+}
+
+export interface LocalRun {
+  mark: RunMark;
+  workspaceId: string;
+  /** 建好工作区就崩溃时还没有会话 */
+  session?: Session;
+  /** 没有未提交或未推送的内容 */
+  clean: boolean;
+}
+
+/** 本机的工作区和会话。带 key 的操作可以放心重试，不会重复。 */
+export interface Sessions {
+  /** 每轮开始时调用一次 */
+  refresh(): Promise<void>;
+  /** 本机还留着工作区的单 */
+  refs(): Promise<Ref[]>;
+  read(snapshot: Snapshot): Promise<Observed>;
+  prepareBase(snapshot: Snapshot): Promise<void>;
+  start(snapshot: Snapshot, launch: Launch): Promise<void>;
+  send(snapshot: Snapshot, session: string, key: string, text: string): Promise<void>;
+  stop(session: string): Promise<void>;
+  /** 人指定返工回到这个会话 */
+  choose(session: string): Promise<void>;
+  /** 审核会话的结论作废，工作树回到 head */
+  discard(snapshot: Snapshot, sessions: string[], head: string): Promise<void>;
+  archive(snapshot: Snapshot): Promise<void>;
+  /** 基准分支的最新提交 */
+  trunkHead(): Promise<string>;
+  /** 本机还没收尾的定时任务 */
+  runs(): Promise<LocalRun[]>;
+  startRun(mark: RunMark, branch: string, launch: { agent: Agent; title: string; text: string }): Promise<void>;
+  /** 收尾：干净就归档，不干净就留给人，都不再出现在 runs 里 */
+  settleRun(run: LocalRun): Promise<void>;
+}

@@ -1,0 +1,145 @@
+import type { PaseoApi } from "@getpaseo/client";
+import type { AgentChoice, Machine, ProjectEntry, Team } from "../shared/settings.ts";
+import type { Project, Setup } from "./engine.ts";
+import type { Forge } from "./forge/forge.ts";
+import { GitHub } from "./forge/github.ts";
+import type { Agent, FlowSettings } from "./model.ts";
+import { PaseoSessions } from "./sessions/paseo.ts";
+import type { Sessions } from "./sessions/sessions.ts";
+import type { TeamStore } from "./team.ts";
+
+const MINUTE = 60_000;
+
+export function flowSettings({ dev, reviewers, rework, requireCi, fixConflicts, reviewInParallel, retries, archive, ciGraceMinutes }: Team): FlowSettings {
+  return {
+    dev: agentOf(dev),
+    requireCi,
+    fixConflicts,
+    reviewers: reviewers.map((r) => ({ id: r.id, ...agentOf(r) })),
+    reviewInParallel,
+    rework: {
+      enabled: rework.enabled,
+      rows: rework.rows.map((r) => (r.session === "new" ? { session: "new", agent: agentOf(r.agent) } : r)),
+      max: rework.max,
+    },
+    retries,
+    timeouts: {
+      dev: dev.timeoutMinutes * MINUTE,
+      rework: rework.timeoutMinutes * MINUTE,
+      reviewers: Object.fromEntries(reviewers.map((r) => [r.id, r.timeoutMinutes * MINUTE])),
+    },
+    ciGrace: ciGraceMinutes * MINUTE,
+    archive,
+  };
+}
+
+/** 在 Paseo 里一个提供方就是一个账号 */
+function agentOf({ model, thinking, mode }: AgentChoice): Agent {
+  return { model, account: model.split("/")[0]!, ...(thinking && { thinking }), ...(mode && { mode }) };
+}
+
+export interface LoaderOptions {
+  machineId: string;
+  hostname: string;
+  teams: TeamStore;
+  log(message: string): void;
+  forge?: (repo: string, trunk: string) => Forge;
+  sessions: (project: { repo: string; trunk: string; dir: string }) => Sessions;
+}
+
+export const paseoSessions = (paseo: PaseoApi): LoaderOptions["sessions"] => (project) => new PaseoSessions(paseo, project);
+
+/** 每轮开始时把本机设置和团队设置合成引擎要的样子 */
+export class Loader {
+  /** 现在有问题的项目，给设置页看 */
+  readonly problems = new Map<string, string>();
+  private readonly o: LoaderOptions;
+  /** 会话记录有缓存，设置没变就一直用同一个 */
+  private readonly parts = new Map<string, { key: string; forge: Forge; sessions: Sessions; prepared: boolean }>();
+
+  constructor(options: LoaderOptions) {
+    this.o = options;
+  }
+
+  async load(machine: Machine): Promise<Setup> {
+    const active = machine.projects.filter((p) => p.mode !== "off");
+    for (const repo of this.problems.keys()) if (!active.some((p) => p.repo === repo)) this.problems.delete(repo);
+    const projects = await Promise.all(active.map((p) => this.project(p)));
+    return {
+      machine: { id: this.o.machineId, name: machine.name || this.o.hostname },
+      paused: machine.paused,
+      projects: projects.filter((p) => p !== undefined),
+      incomplete: active.some((p, i) => p.mode === "on" && !projects[i]),
+      ...(machine.total !== null && { total: machine.total }),
+    };
+  }
+
+  private async project(entry: ProjectEntry): Promise<Project | undefined> {
+    const { repo, dir, limit } = entry;
+    try {
+      const { team, problem } = await this.team(entry);
+      if (problem) this.report(repo, `团队设置读不出来，${team ? "沿用上次有效的" : "先不处理这个项目"}：${problem}`);
+      if (!team) return undefined;
+      const parts = this.partsFor(repo, team.trunk, dir);
+      if (entry.mode === "on" && !parts.prepared) {
+        await parts.forge.prepare();
+        parts.prepared = true;
+      }
+      if (!problem) this.problems.delete(repo);
+      return {
+        repo,
+        trunk: team.trunk,
+        dryRun: entry.mode !== "on",
+        paused: team.paused,
+        settings: flowSettings(team),
+        jobs: team.jobs,
+        joinJobs: entry.jobs,
+        prompts: {
+          ...(team.dev.prompt && { dev: team.dev.prompt }),
+          ...(team.rework.prompt && { rework: team.rework.prompt }),
+          reviewers: Object.fromEntries(team.reviewers.flatMap((r) => (r.prompt ? [[r.id, r.prompt]] : []))),
+        },
+        forge: parts.forge,
+        sessions: parts.sessions,
+        ...(limit !== undefined && { limit }),
+      };
+    } catch (error) {
+      this.report(repo, messageOf(error));
+      return undefined;
+    }
+  }
+
+  /** 读不出来就沿用上次有效的，不退回默认值 */
+  private async team({ repo, issue }: ProjectEntry): Promise<{ team?: Team; problem?: string }> {
+    let problem: string;
+    try {
+      const state = await this.o.teams.read(repo, issue, this.connect(repo));
+      if (state.status === "ready") return { team: state.values };
+      problem = state.error;
+    } catch (error) {
+      problem = messageOf(error);
+    }
+    const team = this.o.teams.lastValid(repo);
+    return { problem, ...(team && { team }) };
+  }
+
+  private report(repo: string, message: string): void {
+    if (this.problems.get(repo) !== message) this.o.log(`${repo} ${message}`);
+    this.problems.set(repo, message);
+  }
+
+  connect(repo: string, trunk = "main"): Forge {
+    return this.o.forge?.(repo, trunk) ?? new GitHub(repo, trunk);
+  }
+
+  private partsFor(repo: string, trunk: string, dir: string) {
+    const key = JSON.stringify([trunk, dir]);
+    const known = this.parts.get(repo);
+    if (known?.key === key) return known;
+    const parts = { key, forge: this.connect(repo, trunk), sessions: this.o.sessions({ repo, trunk, dir }), prepared: false };
+    this.parts.set(repo, parts);
+    return parts;
+  }
+}
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));

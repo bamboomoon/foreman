@@ -1,0 +1,603 @@
+import { progressOf, type Progress, type Rework } from "./journal.ts";
+import {
+  BLOCKED_REASONS,
+  ISSUE_STATUS,
+  PR_STATUS,
+  type Action,
+  type Agent,
+  type FlowSettings,
+  type JournalEntry,
+  type Label,
+  type Labels,
+  type Local,
+  type Outcome,
+  type Prompt,
+  type PullRequest,
+  type ReworkCause,
+  type Session,
+  type StopReason,
+  type Task,
+  type Time,
+} from "./model.ts";
+import { currentClaim, currentPr, dependencyState, endedAt, isDone, releaseRequestedAt } from "./ownership.ts";
+
+export type Stage =
+  | "unclaimed"
+  | "developing"
+  | "checking"
+  | "fixing"
+  | "blocked"
+  | "failed"
+  | "done"
+  /** 人去掉了 auto:pr */
+  | "off"
+  | "ended";
+
+export interface Context {
+  machine: string;
+  now: Time;
+  settings: FlowSettings;
+  /** 已完成或停手的单要继续时，拿到了名额 */
+  granted: boolean;
+  /** 暂停时不启动、不续接会话 */
+  paused: boolean;
+  /** 账号额度恢复的时间 */
+  quota: Record<string, Time | undefined>;
+}
+
+export const HUMAN_QUIET: Time = 30 * 60_000;
+const STOP_GRACE: Time = 5 * 60_000;
+
+/** 只看平台上的事实，所以每台机器算出来都一样 */
+export function stageOf(task: Task, p: Progress = progressOf(task)): Stage {
+  if (!currentClaim(task)) return "unclaimed";
+  if (endedAt(task, p) !== undefined) return "ended";
+  const pr = currentPr(task);
+  if (p.off || (p.adopted && pr && pr.labels["auto:pr"] === undefined)) return "off";
+  if (isDone(task, p)) return "done";
+  if (p.stop) return isBlocked(p.stop) ? "blocked" : "failed";
+  if (!p.adopted) return "developing";
+  const last = p.reworks.at(-1);
+  return last && !last.result ? "fixing" : "checking";
+}
+
+/** 停手和完成都要等写进进度记录才让出名额，否则标签改回来、又推了提交，单子会复活而超额 */
+export function holdsSlot(task: Task): boolean {
+  const p = progressOf(task);
+  const stage = stageOf(task, p);
+  if (stage === "off") return !p.off;
+  if (stage === "done") return !p.handedOver;
+  return stage !== "unclaimed" && stage !== "ended";
+}
+
+/** 已完成或停手的单，人打了 auto:resume 的时间 */
+export function waitingToContinueSince(task: Task): Time | undefined {
+  const p = progressOf(task);
+  const stage = stageOf(task, p);
+  if ((stage !== "done" && stage !== "off") || releaseRequestedAt(task) !== undefined) return undefined;
+  return continueLabel(task, p);
+}
+
+function isBlocked(reason: StopReason): boolean {
+  return (BLOCKED_REASONS as readonly string[]).includes(reason);
+}
+
+/** 还没用掉的“继续”标签 */
+export function continueLabel(task: Task, p: Progress): Time | undefined {
+  const pr = currentPr(task);
+  const at = pr ? pr.labels["auto:resume"] : task.issue?.labels["auto:queued"];
+  if (at === undefined || at === p.continuedLabelAt) return undefined;
+  if (pr) return p.adopted && pr.labels["auto:pr"] === undefined ? undefined : at;
+  return at > currentClaim(task)!.since ? at : undefined;
+}
+
+/** 一张单的下一步。每次只走一步，执行完重新读取事实再算。 */
+export function decide(task: Task, local: Local, ctx: Context): Action[] {
+  const claim = currentClaim(task);
+  if (!claim) return unwritten(task, explainWaiting(task));
+  // 不归本机：停掉会话，别的都不碰
+  if (claim.machine !== ctx.machine) return stopAll(local, ctx);
+  return new Decision(task, local, ctx).run();
+}
+
+/** 排着的单为什么开不了工 */
+function explainWaiting({ issue, pr }: Task): Action[] {
+  if (!issue?.open || issue.labels["auto:queued"] === undefined || pr?.state === "open") return [];
+  if (issue.dependencies === "unreadable") return [{ type: "note", target: "issue", key: "waiting", value: "unreadable" }];
+  const voided = issue.dependencies.filter((d) => dependencyState(d) === "void").map((d) => d.number);
+  return voided.length ? [{ type: "note", target: "issue", key: "waiting", value: `void:${voided.join(",")}` }] : [];
+}
+
+/** 去掉已经写过的提示 */
+function unwritten({ notes }: Task, actions: Action[]): Action[] {
+  return actions.filter((a) => a.type !== "note" || notes[a.key] !== a.value);
+}
+
+function stopAll(local: Local, ctx: Context): Action[] {
+  return local.sessions
+    .filter((s) => s.state === "running" || s.state === "quota")
+    .filter((s) => s.stopRequestedAt === undefined || ctx.now - s.stopRequestedAt > STOP_GRACE)
+    .map((s) => ({ type: "stop", session: s.id }));
+}
+
+type Turned = Outcome | Action[];
+
+class Decision {
+  private readonly task: Task;
+  private readonly local: Local;
+  private readonly ctx: Context;
+  private readonly p: Progress;
+  private readonly stage: Stage;
+  private readonly pr: PullRequest | undefined;
+  private readonly sessions: Session[];
+  private readonly round: number;
+  private quotaHeld = false;
+
+  constructor(task: Task, local: Local, ctx: Context) {
+    this.task = task;
+    this.local = local;
+    this.ctx = ctx;
+    this.p = progressOf(task);
+    this.stage = stageOf(task, this.p);
+    this.pr = currentPr(task);
+    this.sessions = local.sessions;
+    this.round = currentClaim(task)!.round;
+  }
+
+  run(): Action[] {
+    return unwritten(this.task, this.actions());
+  }
+
+  private actions(): Action[] {
+    if (this.stage === "ended") return this.end();
+    const parked = this.stage === "done" || this.stage === "off";
+    // 要转走的单先停下，等别的机器接手
+    if (!parked && releaseRequestedAt(this.task) !== undefined) {
+      return [...stopAll(this.local, this.ctx), ...this.labels()];
+    }
+    if (this.stage === "off") return this.off();
+    const step = this.restrain(this.stage === "done" ? this.done() : this.step());
+    return [...this.commands(), ...this.labels(), ...this.mergeOrder(), ...step];
+  }
+
+  private step(): Action[] {
+    switch (this.stage) {
+      case "blocked":
+      case "failed": {
+        const labelAt = continueLabel(this.task, this.p);
+        return labelAt === undefined ? [] : [append({ type: "continue", labelAt })];
+      }
+      default:
+        return this.work();
+    }
+  }
+
+  // ---- 干活 ----
+
+  private work(): Action[] {
+    if (this.sessions.some((s) => s.state === "unknown")) return [];
+    const voided = this.newlyVoid();
+    if (voided.length) {
+      const stops = stopAll(this.local, this.ctx);
+      if (this.sessions.some((s) => s.state === "running" || s.state === "quota")) return stops;
+      return [append({ type: "stop", reason: "dependency_void", voided })];
+    }
+    // 程序不续跑，等人或 Usage Auto Resume 让会话继续；不是程序派的活不用等
+    if (this.sessions.some((s) => s.state === "quota" && s.turns.length > 0)) {
+      this.quotaHeld = true;
+      return [];
+    }
+    const running = this.sessions.filter((s) => s.state === "running");
+    if (running.length) return this.watch(running);
+    switch (this.stage) {
+      case "developing":
+        return this.develop();
+      case "fixing":
+        return this.fix(this.p.reworks.at(-1)!);
+      default:
+        return this.check(this.pr!);
+    }
+  }
+
+  private newlyVoid(): number[] {
+    const deps = this.task.issue?.dependencies;
+    if (!deps || deps === "unreadable" || (this.pr && !this.pr.stacked)) return [];
+    return deps
+      .filter((d) => dependencyState(d) === "void" && !this.p.acknowledgedVoid.has(d.number))
+      .map((d) => d.number);
+  }
+
+  private watch(running: Session[]): Action[] {
+    const { now, settings } = this.ctx;
+    const actions: Action[] = [];
+    for (const s of running) {
+      const stale = s.role === "review" && this.pr !== undefined && s.head !== undefined && s.head !== this.pr.head;
+      const stuck = now - s.lastActivityAt > timeoutOf(s, settings.timeouts);
+      if (!stale && !stuck) continue;
+      if (s.stopRequestedAt === undefined) actions.push({ type: "stop", session: s.id });
+      else if (now - s.stopRequestedAt > STOP_GRACE) return [append({ type: "stop", reason: "session_stuck" })];
+    }
+    return actions;
+  }
+
+  private develop(): Action[] {
+    const { task, pr, p } = this;
+    if (pr) {
+      const last = this.outcomeOf(`dev/${p.epoch}`);
+      if (last?.kind === "question") return [append({ type: "stop", reason: "needs_answer" })];
+      if (pr.labels["auto:pr"] === undefined) return [{ type: "label", target: "pr", add: ["auto:pr"], remove: [] }];
+      return [append({ type: "adopted" })];
+    }
+    if (task.issue && this.local.workspace?.base !== "ready") {
+      if (this.local.workspace?.base !== "conflict") return [{ type: "prepare-base" }];
+      const merged = this.writer(`base/${p.epoch}`, "base", this.ctx.settings.dev, false);
+      if (Array.isArray(merged)) return merged;
+      return [append({ type: "stop", reason: "dependency_conflict" })];
+    }
+    const result = this.writer(`dev/${p.epoch}`, "dev", this.ctx.settings.dev, true);
+    if (Array.isArray(result)) return result;
+    if (result.kind === "finished") return this.unpushed(`dev/${p.epoch}`) ?? [append({ type: "stop", reason: "no_result" })];
+    return [append({ type: "stop", reason: "needs_answer" })];
+  }
+
+  private fix(rework: Rework): Action[] {
+    const key = `rework/${this.p.epoch}/${this.p.reworks.length}`;
+    const pushed = this.pr!.head !== rework.head;
+    if (pushed && this.outcomeOf(key)?.kind !== "question") return [append({ type: "rework-end", result: "pushed" })];
+
+    const rows = this.ctx.settings.rework.rows;
+    const row = rows[Math.min(rework.row, rows.length - 1)];
+    const agent = row?.session === "new" ? row.agent : this.ctx.settings.dev;
+    const result = this.writer(key, "rework", agent, row?.session !== "new");
+    if (Array.isArray(result)) return result;
+    if (result.kind === "declined") return this.unpushed(key) ?? [append({ type: "rework-end", result: "declined" })];
+    if (result.kind === "finished") return this.unpushed(key) ?? [append({ type: "stop", reason: "no_result" })];
+    return [append({ type: "stop", reason: "needs_answer" })];
+  }
+
+  private check(pr: PullRequest): Action[] {
+    const { settings, now } = this.ctx;
+    const collected = this.collectReviews(pr);
+    if (collected) return collected;
+
+    if (pr.draft) return [{ type: "note", target: "pr", key: "draft", value: String(this.round) }];
+    if (pr.mergeable === "unknown") return [];
+    if (pr.mergeable === "conflict") return this.rework("conflict", pr);
+    if (settings.requireCi) {
+      if (pr.ci === "none") return now - pr.headAt > settings.ciGrace ? [append({ type: "stop", reason: "ci_missing" })] : [];
+      if (pr.ci === "pending") return [];
+      if (pr.ci === "failed") return this.rework("ci", pr);
+    }
+    if (settings.rework.enabled && this.newFeedback(pr).length) return this.rework("feedback", pr);
+
+    const missing = settings.reviewers.filter((r) => this.verdictOf(r.id, pr) === undefined);
+    if (missing.length) return this.review(missing, pr);
+    if (settings.reviewers.some((r) => this.verdictOf(r.id, pr) === false)) return this.rework("review", pr);
+    return [append({ type: "done", head: pr.head })];
+  }
+
+  // ---- 审核 ----
+
+  /** 原来没过的审核者要对同一个提交复审：返工说明了无需修改，或者不返工而人要求继续 */
+  private rechecking(pr: PullRequest): boolean {
+    if (!this.ctx.settings.rework.enabled && this.p.epoch > 0) return true;
+    return this.p.reworks.some((r) => r.cause === "review" && r.head === pr.head && r.result === "declined");
+  }
+
+  private verdictOf(reviewer: string, pr: PullRequest): boolean | undefined {
+    const last = pr.verdicts.findLast((v) => v.reviewer === reviewer && v.head === pr.head);
+    if (last && !last.pass && this.rechecking(pr) && last.recheck !== this.p.epoch) return undefined;
+    return last?.pass;
+  }
+
+  private reviewKey(reviewer: string, pr: PullRequest): string {
+    return `review/${this.p.epoch}/${pr.head}/${this.rechecking(pr) ? "recheck" : "first"}/${reviewer}`;
+  }
+
+  /** 审核全部结束后才发布结论，这样能先确认没人动过工作树 */
+  private collectReviews(pr: PullRequest): Action[] | undefined {
+    const found: { session: Session; reviewer: string; pass: boolean }[] = [];
+    for (const { id } of this.ctx.settings.reviewers) {
+      if (this.verdictOf(id, pr) !== undefined) continue;
+      for (const { session, outcome } of this.attempts(this.reviewKey(id, pr))) {
+        if (outcome.kind === "verdict" && outcome.head === pr.head) found.push({ session, reviewer: id, pass: outcome.pass });
+      }
+    }
+    if (!found.length) return undefined;
+    if (this.local.workspace?.clean === false) {
+      const began = Math.min(...found.map((f) => f.session.startedAt));
+      const othersWrote = this.sessions.some((s) => s.role === "writer" && s.lastActivityAt >= began);
+      if (othersWrote) return this.tidy(`tidy/${this.p.epoch}/${pr.head}`);
+      return [{ type: "discard-reviews", sessions: found.map((f) => f.session.id) }];
+    }
+    const recheck = this.rechecking(pr) ? { recheck: this.p.epoch } : {};
+    return found.map(({ reviewer, pass }) => ({ type: "verdict", verdict: { reviewer, head: pr.head, pass, ...recheck } }));
+  }
+
+  private review(missing: FlowSettings["reviewers"], pr: PullRequest): Action[] {
+    if (this.local.workspace?.clean === false) return this.tidy(`tidy/${this.p.epoch}/${pr.head}`);
+    const actions: Action[] = [];
+    for (const { id, ...agent } of this.ctx.settings.reviewInParallel ? missing : missing.slice(0, 1)) {
+      const base = this.reviewKey(id, pr);
+      const tried = this.attempts(base);
+      const last = tried.at(-1);
+      const ask = last && this.key(`${base}/${tried.length - 1}/ask`);
+      if (last?.outcome.kind === "malformed" && ask && !last.session.turns.some((t) => t.key === ask)) {
+        actions.push({ type: "send", session: last.session.id, key: ask, prompt: "verdict" });
+      } else if (tried.length > this.ctx.settings.retries) {
+        return [append({ type: "stop", reason: "no_verdict" })];
+      } else {
+        const prompt = this.rechecking(pr) ? "recheck" : "review";
+        actions.push(...this.start(`${base}/${tried.length}`, prompt, "review", agent, { reviewer: id, head: pr.head }));
+      }
+    }
+    return actions;
+  }
+
+  // ---- 返工 ----
+
+  private newFeedback(pr: PullRequest): string[] {
+    return pr.feedback.filter((id) => !this.p.handledFeedback.has(id));
+  }
+
+  private rework(cause: ReworkCause, pr: PullRequest): Action[] {
+    const { settings } = this.ctx;
+    const { reworks } = this.p;
+    if (cause === "conflict" && !(settings.fixConflicts && settings.rework.enabled)) {
+      return [append({ type: "stop", reason: "conflict" })];
+    }
+    if (!settings.rework.enabled) {
+      return [append({ type: "stop", reason: cause === "ci" ? "ci_failed" : "review_rejected" })];
+    }
+    // 会话说不用改，问题却还在：再返工也是一样
+    if (cause !== "feedback" && reworks.some((r) => r.cause === cause && r.head === pr.head && r.result === "declined")) {
+      return [append({ type: "stop", reason: "disputed" })];
+    }
+    const rejected = reworks.filter((r) => r.cause === "review").length;
+    const row = cause === "review" ? rejected : Math.max(0, rejected - 1);
+    if (reworks.length >= settings.rework.max || row >= settings.rework.rows.length) {
+      return [append({ type: "stop", reason: "rework_exhausted" })];
+    }
+    return [append({ type: "rework", cause, row, head: pr.head, feedback: this.newFeedback(pr) })];
+  }
+
+  // ---- 会话 ----
+
+  private key(rest: string): string {
+    return `${this.task.ref}/${this.round}/${rest}`;
+  }
+
+  /** 同一件活的历次尝试，都已结束 */
+  private attempts(base: string): { session: Session; outcome: Outcome }[] {
+    const found: { session: Session; outcome: Outcome }[] = [];
+    for (let n = 0; ; n++) {
+      const key = this.key(`${base}/${n}`);
+      const session = this.sessions.find((s) => s.turns.some((t) => t.key === key));
+      if (!session) return found;
+      const asked = session.turns.find((t) => t.key === `${key}/ask`);
+      const turn = asked ?? session.turns.find((t) => t.key === key)!;
+      found.push({ session, outcome: turn.outcome ?? { kind: "crashed" } });
+    }
+  }
+
+  private outcomeOf(base: string): Outcome | undefined {
+    return this.attempts(base).at(-1)?.outcome;
+  }
+
+  /** 派一件改代码的活。返回结果，或者为了得到结果现在要做的事。 */
+  private writer(base: string, prompt: Prompt, agent: Agent, continueOriginal: boolean): Turned {
+    const tried = this.attempts(base);
+    const last = tried.at(-1);
+    if (last && last.outcome.kind !== "crashed") return last.outcome;
+    if (tried.length > this.ctx.settings.retries) return [append({ type: "stop", reason: "session_crashed" })];
+    const original = this.lastWriter();
+    if (continueOriginal && !tried.length && original) {
+      return [{ type: "send", session: original.id, key: this.key(`${base}/0`), prompt }];
+    }
+    return this.start(`${base}/${tried.length}`, prompt, "writer", agent);
+  }
+
+  private lastWriter(): Session | undefined {
+    return lastWriter(this.sessions);
+  }
+
+  /** 还没对当前提交给出结论的审核者 */
+  reviewersLeft(): number {
+    return this.pr ? this.ctx.settings.reviewers.filter((r) => this.verdictOf(r.id, this.pr!) === undefined).length : 0;
+  }
+
+  private start(
+    key: string,
+    prompt: Prompt,
+    role: Session["role"],
+    agent: Agent,
+    extra: { reviewer?: string; head?: string } = {},
+  ): Action[] {
+    if ((this.ctx.quota[agent.account] ?? 0) > this.ctx.now) {
+      this.quotaHeld = true;
+      return [];
+    }
+    return [{ type: "start", key: this.key(key), prompt, role, agent, ...extra }];
+  }
+
+  private unpushed(base: string): Action[] | undefined {
+    return this.local.workspace?.clean === false ? this.tidy(`${base}/tidy`) : undefined;
+  }
+
+  /** 工作树里有没提交或没推送的内容：让最近改代码的会话处理一次，程序不丢弃 */
+  private tidy(base: string): Action[] {
+    const writer = this.lastWriter();
+    if (!writer || this.outcomeOf(base)) return [append({ type: "stop", reason: "unpushed" })];
+    return [{ type: "send", session: writer.id, key: this.key(`${base}/0`), prompt: "tidy" }];
+  }
+
+  /** 人正在操作时让开；暂停时不启动会话 */
+  private restrain(step: Action[]): Action[] {
+    const { now, paused } = this.ctx;
+    const human = this.sessions.some((s) => s.humanAt !== undefined && now - s.humanAt < HUMAN_QUIET);
+    return step.filter((a) => {
+      if (paused && (a.type === "start" || a.type === "send")) return false;
+      if (!human) return true;
+      if (a.type === "append") return a.entry.type !== "stop";
+      return !(a.type === "send" || a.type === "stop" || a.type === "discard-reviews" ||
+        (a.type === "start" && a.role === "writer"));
+    });
+  }
+
+  // ---- 收尾和标签 ----
+
+  private done(): Action[] {
+    if (!this.p.handedOver) return [append({ type: "handed-over" })];
+    const labelAt = continueLabel(this.task, this.p);
+    return labelAt !== undefined && this.ctx.granted ? [append({ type: "continue", labelAt })] : [];
+  }
+
+  private off(): Action[] {
+    const labels = this.labels();
+    if (!this.p.off) return [...stopAll(this.local, this.ctx), ...labels, append({ type: "off" })];
+    const labelAt = continueLabel(this.task, this.p);
+    if (labelAt !== undefined && this.ctx.granted) return [append({ type: "continue", labelAt })];
+    return [...stopAll(this.local, this.ctx), ...labels];
+  }
+
+  private end(): Action[] {
+    const actions = [...stopAll(this.local, this.ctx), ...this.labels()];
+    const resume = this.pr?.state === "open" ? this.pr.labels["auto:resume"] : undefined;
+    if (this.task.issue?.open === false && resume !== undefined && !this.staleResume().length) {
+      actions.push({ type: "note", target: "pr", key: "reopen-issue", value: String(resume) });
+    }
+    const { workspace, sessions } = this.local;
+    if (!workspace || !this.ctx.settings.archive || sessions.some((s) => s.state === "running" || s.state === "unknown")) return actions;
+    const target = this.task.issue ? "issue" : "pr";
+    if (workspace.clean) actions.push({ type: "archive" });
+    else actions.push({ type: "note", target, key: "not-archived", value: String(this.round) });
+    return actions;
+  }
+
+  /** 前置都进了主干就改目标；还没进就写明先合并谁 */
+  private mergeOrder(): Action[] {
+    const deps = this.task.issue?.dependencies;
+    if (!this.pr?.stacked || !deps || deps === "unreadable") return [];
+    const waiting = deps.filter((d) => dependencyState(d) !== "landed");
+    if (!waiting.length) {
+      const told = this.task.notes["merge-order"] !== undefined;
+      return [...(told ? [{ type: "note", target: "pr", key: "merge-order", value: "landed" } as const] : []), { type: "retarget" }];
+    }
+    if (this.stage !== "done") return [];
+    const value = waiting.map((d) => (dependencyState(d) === "void" ? `${d.number}!` : `${d.number}`)).join(",");
+    return [{ type: "note", target: "pr", key: "merge-order", value }];
+  }
+
+  /** 用过的、打错地方的指令标签 */
+  private commands(): Action[] {
+    const { issue, pr } = this.task;
+    const since = currentClaim(this.task)!.since;
+    const actions: Action[] = [];
+    const queued = issue?.labels["auto:queued"];
+    if (this.pr && queued !== undefined && queued > since) {
+      actions.push({ type: "note", target: "issue", key: "use-resume", value: String(queued) });
+      if (this.stage === "done") actions.push({ type: "label", target: "issue", add: [], remove: ["auto:queued"] });
+    }
+    const misplaced = issue && pr?.labels["auto:release"];
+    if (misplaced) {
+      actions.push({ type: "note", target: "pr", key: "release-on-issue", value: String(misplaced) });
+      actions.push({ type: "label", target: "pr", add: [], remove: ["auto:release"] });
+    }
+    const target = issue ? "issue" : "pr";
+    const release = (issue ?? pr)?.labels["auto:release"];
+    if (release !== undefined && release <= since) actions.push({ type: "label", target, add: [], remove: ["auto:release"] });
+    return actions;
+  }
+
+  private labels(): Action[] {
+    // 交出去之后，状态标签由人处理
+    if (this.stage === "done" && this.p.handedOver) return [];
+    const { issue, pr } = this.task;
+    const actions: Action[] = [];
+    const wanted = this.wantedStatus();
+    // 先 PR 后 Issue：后续单只看 Issue 的 auto:done
+    if (pr && this.pr && wanted.pr !== "keep") {
+      actions.push(...converge("pr", pr.labels, PR_STATUS, wanted.pr, this.quotaHeld, this.staleResume()));
+    }
+    if (issue && wanted.issue !== "keep") {
+      actions.push(...converge("issue", issue.labels, ISSUE_STATUS, wanted.issue, this.quotaHeld, []));
+    }
+    return actions;
+  }
+
+  private staleResume(): Label[] {
+    const at = this.pr?.labels["auto:resume"];
+    if (at === undefined || this.stage === "off") return [];
+    if (this.stage === "ended") return at > endedAt(this.task, this.p)! ? [] : ["auto:resume"];
+    const waiting = ["blocked", "failed", "done"].includes(this.stage) && continueLabel(this.task, this.p) !== undefined;
+    return waiting ? [] : ["auto:resume"];
+  }
+
+  private wantedStatus(): { issue: Label | undefined | "keep"; pr: Label | undefined | "keep" } {
+    const queued = this.task.issue?.labels["auto:queued"];
+    switch (this.stage) {
+      case "developing":
+        return { issue: "auto:in-progress", pr: undefined };
+      case "checking":
+        return { issue: "auto:in-progress", pr: "auto:reviewing" };
+      case "fixing":
+        return { issue: "auto:in-progress", pr: "auto:fixing" };
+      case "blocked":
+      case "failed": {
+        // 人打的“继续”马上就会用掉，先不当成多余的标签清走；等着转走的单由接手的机器继续，不用留
+        const continuing = !this.pr && releaseRequestedAt(this.task) === undefined && continueLabel(this.task, this.p) !== undefined;
+        return { issue: continuing ? "keep" : this.stage === "blocked" ? "auto:blocked" : "auto:failed", pr: "auto:stopped" };
+      }
+      case "done":
+        return { issue: "auto:done", pr: "auto:ready" };
+      case "ended": {
+        const requeued = queued !== undefined && queued > endedAt(this.task, this.p)!;
+        if (this.pr?.state === "merged") {
+          const labels = this.task.issue?.labels ?? {};
+          const unfinished = (["auto:in-progress", "auto:blocked", "auto:failed"] as const).some((l) => labels[l] !== undefined);
+          return { issue: unfinished && !requeued ? "auto:done" : "keep", pr: "keep" };
+        }
+        return { issue: requeued ? "auto:queued" : undefined, pr: undefined };
+      }
+      default:
+        return { issue: undefined, pr: undefined };
+    }
+  }
+}
+
+/** 返工“回原会话”时回到哪个：人指定的，或者最近改代码的，包括人开的 */
+export function lastWriter(sessions: Session[]): Session | undefined {
+  const usedAt = (s: Session) => Math.max(s.lastActivityAt, s.chosenAt ?? 0);
+  return sessions.filter((s) => s.role === "writer").reduce<Session | undefined>((a, b) => (a && usedAt(a) >= usedAt(b) ? a : b), undefined);
+}
+
+export function reviewersLeft(task: Task, settings: FlowSettings): number {
+  return new Decision(task, { sessions: [] }, { machine: "", now: 0, settings, granted: false, paused: false, quota: {} }).reviewersLeft();
+}
+
+function append(entry: JournalEntry): Action {
+  return { type: "append", entry };
+}
+
+function converge(
+  target: "issue" | "pr",
+  labels: Labels,
+  statuses: readonly Label[],
+  status: Label | undefined,
+  quota: boolean,
+  alsoRemove: Label[],
+): Action[] {
+  const add: Label[] = [];
+  const remove: Label[] = [...alsoRemove];
+  if (status && labels[status] === undefined) add.push(status);
+  for (const l of statuses) if (l !== status && labels[l] !== undefined) remove.push(l);
+  if (quota && labels["auto:quota"] === undefined) add.push("auto:quota");
+  if (!quota && labels["auto:quota"] !== undefined) remove.push("auto:quota");
+  return add.length || remove.length ? [{ type: "label", target, add, remove }] : [];
+}
+
+/** 会话正在做的那一步的超时；人自己开的会话、已经去掉的审核者按开发算 */
+function timeoutOf(session: Session, { dev, rework, reviewers }: FlowSettings["timeouts"]): Time {
+  if (session.reviewer !== undefined) return reviewers[session.reviewer] ?? dev;
+  return session.turns.at(-1)?.key.split("/")[2] === "rework" ? rework : dev;
+}

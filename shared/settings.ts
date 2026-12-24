@@ -1,0 +1,122 @@
+/** 设置的样子和默认值，后台和设置页共用。 */
+import { defineSettings } from "@getpaseo/plugin";
+import { z } from "zod";
+import { unknownJobPlaceholders, validTimezone } from "./jobs.ts";
+import { unknownPlaceholders } from "./prompts.ts";
+
+const minutes = (value: number) => z.number("要填数字").positive("要大于 0").default(value);
+
+const agent = z.object({
+  /** 提供方/模型 */
+  model: z.string().regex(/^[^/]+\/.+$/, "请选择模型"),
+  thinking: z.string().optional(),
+  mode: z.string().optional(),
+});
+
+/** 不填就用默认提示词，以后默认的改进了也能跟上 */
+const prompt = z
+  .string()
+  .refine((text) => unknownPlaceholders(text).length === 0, { error: (issue) => `不认识的占位符：${unknownPlaceholders(String(issue.input)).join("、")}` })
+  .optional();
+
+const reworkRow = z.discriminatedUnion("session", [z.object({ session: z.literal("original") }), z.object({ session: z.literal("new"), agent })]);
+
+const agy = (model: string, thinking: string) => ({ model: `antigravity/${model}`, thinking, mode: "full-access" });
+
+/** 定时任务 */
+const job = agent.extend({
+  /** 建好后不变，用来认出是哪个任务 */
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
+  name: z.string().trim().min(1, "要填名字"),
+  enabled: z.boolean().default(false),
+  /** 0 是周日 */
+  days: z.array(z.number().int().min(0).max(6)).min(1, "至少选一天"),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "写成 03:00 这样"),
+  timezone: z.string().refine(validTimezone, "不认识的时区"),
+  skipUnchanged: z.boolean().default(false),
+  prompt: z
+    .string()
+    .trim()
+    .min(1, "要写提示词")
+    .refine((text) => unknownJobPlaceholders(text).length === 0, { error: (issue) => `不认识的占位符：${unknownJobPlaceholders(String(issue.input)).join("、")}` }),
+  timeoutMinutes: minutes(60),
+  /** 下面两项由程序填：记录 Issue 的编号；从什么时候开始算，之前的时间点不补跑 */
+  issue: z.number().int().positive().optional(),
+  since: z.number().default(0),
+});
+export type Job = z.output<typeof job>;
+
+/** 团队设置：存在设置 Issue 里，全队一致 */
+export const teamSchema = z.object({
+  paused: z.boolean().default(false),
+  trunk: z.string().trim().min(1, "要填基准分支").default("main"),
+  dev: agent.extend({ prompt, timeoutMinutes: minutes(60) }).default({ ...agy("gemini-4-neon", "high"), timeoutMinutes: 60 }),
+  requireCi: z.boolean().default(true),
+  ciGraceMinutes: minutes(30),
+  fixConflicts: z.boolean().default(true),
+  /** 空的就是不审核 */
+  reviewers: z
+    .array(agent.extend({ id: z.string().regex(/^[\w.-]+$/, "只能用字母、数字、点、横线和下划线"), prompt, timeoutMinutes: minutes(60) }))
+    .refine((all) => new Set(all.map((r) => r.id)).size === all.length, "审核者的名字不能重复")
+    .default([{ id: "carbon", ...agy("gemini-4-carbon", "high"), timeoutMinutes: 60 }]),
+  reviewInParallel: z.boolean().default(true),
+  rework: z
+    .object({
+      enabled: z.boolean().default(true),
+      rows: z.array(reworkRow).min(1, "至少留一行").default([
+        { session: "original" },
+        { session: "original" },
+        { session: "new", agent: agy("gemini-4-neon", "xhigh") },
+        { session: "new", agent: agy("gemini-4-carbon", "high") },
+      ]),
+      max: z.number("要填数字").int("要填整数").positive("要大于 0").default(8),
+      prompt,
+      timeoutMinutes: minutes(60),
+    })
+    .prefault({}),
+  retries: z.number("要填数字").int("要填整数").nonnegative("不能小于 0").default(1),
+  archive: z.boolean().default(true),
+  jobs: z.array(job).refine((all) => new Set(all.map((j) => j.id)).size === all.length, "任务编号重复").default([]),
+});
+
+export type Team = z.output<typeof teamSchema>;
+export type AgentChoice = z.output<typeof agent>;
+
+const project = z.object({
+  repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, "写成 owner/name"),
+  /** 本机克隆好的代码目录 */
+  dir: z.string().min(1),
+  /** 设置 Issue 的编号；没有时团队设置只存在本机，只能只读试跑 */
+  issue: z.number().int().positive().optional(),
+  /** 本机在这个项目里同时做几张单，不填表示不限 */
+  limit: z.number().int().positive().optional(),
+  /** 参不参与抢定时任务 */
+  jobs: z.boolean().default(true),
+  /** off：不管这个项目；dry：只记录打算做什么；on：启用 */
+  mode: z.enum(["off", "dry", "on"]).default("off"),
+});
+
+/** 本机设置：只管这台机器 */
+export const machineSchema = z
+  .object({
+    /** 便于辨认的机器名，不填用主机名 */
+    name: z.string().default(""),
+    /** 本机合计上限，null 表示不限 */
+    total: z.number().int().positive().nullable().default(2),
+    paused: z.boolean().default(false),
+    projects: z.array(project).default([]),
+  })
+  .refine((m) => new Set(m.projects.map((p) => p.repo.toLowerCase())).size === m.projects.length, "同一个仓库只能加一次")
+  .refine((m) => m.total !== null || m.projects.every((p) => p.limit !== undefined), "本机合计上限和项目上限至少填一个")
+  .refine((m) => m.projects.every((p) => p.mode !== "on" || p.issue !== undefined), "启用前要先有设置 Issue");
+
+export type Machine = z.output<typeof machineSchema>;
+export type ProjectEntry = Machine["projects"][number];
+
+export const machineSettings = defineSettings({ id: "machine", scope: "host", version: 1, schema: machineSchema });
+
+/** 第一条错误，带上是哪一项 */
+export function firstError(error: z.ZodError): { path: string; message: string } {
+  const [issue] = error.issues;
+  return { path: issue!.path.join("."), message: issue!.message };
+}

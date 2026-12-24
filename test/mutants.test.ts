@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { stageOf } from "../server/flow.ts";
+import type { Task } from "../server/model.ts";
+import { core, explore, type Core } from "./world.ts";
+
+// ---- 检验模拟器本身：改坏任何一条规则，都必须被发现 ----
+
+const facts = (change: (task: Task, machine: string) => void): Core => ({
+  ...core,
+  decide: (task, local, ctx) => {
+    const copy = structuredClone(task);
+    change(copy, ctx.machine);
+    return core.decide(copy, local, ctx);
+  },
+});
+
+const MUTANTS: Record<string, Core> = {
+  不核对归属: facts((t, me) => t.claims.forEach((c) => (c.machine = me))),
+  多给一个名额: { ...core, plan: (tasks, me, limits) => core.plan(tasks, me, { ...limits, total: limits.total! + 1 }) },
+  停下就让出名额: {
+    ...core,
+    plan: (tasks, me, limits) => core.plan(tasks.filter((t) => !["blocked", "failed"].includes(stageOf(t))), me, limits),
+  },
+  不看CI: facts((t) => t.pr && (t.pr.ci = "passed")),
+  审核不过也算过: facts((t) => t.pr?.verdicts.forEach((v) => (v.pass = true))),
+  忘记返工记录: facts((t) => (t.journal = t.journal.filter((e) => e.type !== "rework" && e.type !== "rework-end"))),
+  忘记已经交给人: facts((t) => (t.journal = t.journal.filter((e) => e.type !== "done" && e.type !== "handed-over"))),
+  不看自动处理标签: facts((t) => t.pr && (t.pr.labels["auto:pr"] ??= 1)),
+  看不到正在跑的会话: {
+    ...core,
+    decide: (task, local, ctx) => core.decide(task, { ...local, sessions: local.sessions.filter((s) => s.state !== "running") }, ctx),
+  },
+  转走后不停会话: {
+    ...core,
+    decide: (task, local, ctx) => core.decide(task, local, ctx).filter((a) => a.type !== "stop"),
+  },
+  前置没合并就改目标: facts((t) => {
+    const deps = t.issue?.dependencies;
+    if (Array.isArray(deps)) for (const d of deps) d.pr = "merged";
+  }),
+  归档不看有没有没推送的: {
+    ...core,
+    decide: (task, { sessions, workspace }, ctx) =>
+      core.decide(task, { sessions, ...(workspace && { workspace: { ...workspace, clean: true } }) }, ctx),
+  },
+  不改标签: { ...core, decide: (task, local, ctx) => core.decide(task, local, ctx).filter((a) => a.type !== "label") },
+  草稿也审核: facts((t) => t.pr && (t.pr.draft = false)),
+  不理会继续: facts((t) => t.pr && delete t.pr.labels["auto:resume"]),
+};
+
+for (const [name, mutant] of Object.entries(MUTANTS)) {
+  test(`改坏规则必须被发现：${name}`, () => {
+    for (let seed = 0; seed < 200; seed++) {
+      try {
+        explore({ seed, machines: 1 + (seed % 3), steps: 400, core: mutant });
+      } catch (error) {
+        assert.ok(error instanceof assert.AssertionError, `不是被规则查出来的：${error}`);
+        return;
+      }
+    }
+    assert.fail("200 个种子都没发现");
+  });
+}

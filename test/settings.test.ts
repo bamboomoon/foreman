@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { createSettingsIssue, inspect } from "../server/admin.ts";
+import type { Forge } from "../server/forge/forge.ts";
+import { repoIn } from "../server/git.ts";
+import { Loader } from "../server/setup.ts";
+import { parseTeam, renderTeam, TeamStore } from "../server/team.ts";
+import { DEFAULT_PROMPTS, fill, unknownPlaceholders } from "../shared/prompts.ts";
+import { machineSchema, teamSchema, type Team } from "../shared/settings.ts";
+
+const team = (over: Record<string, unknown> = {}): Team => teamSchema.parse(over);
+const dataDir = () => mkdtempSync(join(tmpdir(), "foreman-"));
+const values = { task: "做事", repo: "o/r", issue: "7", pr: "", branch: "b", target: "main", trunk: "main", head: "" };
+
+/** 只有设置 Issue 的平台 */
+function forge(bodies: Record<number, string>, over: Partial<Forge> = {}): Forge {
+  return {
+    issueBody: async (n: number) => bodies[n] ?? Promise.reject(new Error("读不到")),
+    setIssueBody: async (n: number, body: string) => void (bodies[n] = body),
+    createIssue: async (_title: string, body: string) => ((bodies[9] = body), 9),
+    inspect: async (trunk?: string) => ({ trunk: trunk ?? "main", problems: [] }),
+    prepare: async () => {},
+    ...over,
+  } as Forge;
+}
+
+describe("本机设置", () => {
+  const project = { repo: "o/r", dir: "/x" };
+  const ok = (machine: unknown) => machineSchema.safeParse(machine).success;
+  it("默认合计 2 张单，新项目是停用的", () => {
+    const machine = machineSchema.parse({ projects: [project] });
+    assert.equal(machine.total, 2);
+    assert.equal(machine.projects[0]!.mode, "off");
+  });
+  it("合计上限和项目上限至少填一个", () => {
+    assert.equal(ok({ total: null, projects: [project] }), false);
+    assert.equal(ok({ total: null, projects: [{ ...project, limit: 1 }] }), true);
+  });
+  it("没有设置 Issue 可以试跑，不能启用；仓库不能重复", () => {
+    assert.equal(ok({ projects: [{ ...project, mode: "dry" }] }), true);
+    assert.equal(ok({ projects: [{ ...project, mode: "on" }] }), false);
+    assert.equal(ok({ projects: [{ ...project, mode: "on", issue: 1 }] }), true);
+    assert.equal(ok({ projects: [project, { repo: "O/R", dir: "/y" }] }), false);
+  });
+});
+
+describe("提示词", () => {
+  it("填占位符；没写任务也会带上；填进去的内容不再替换", () => {
+    assert.equal(fill("/x {{task}} #{{ issue }}", values), "/x 做事 #7");
+    assert.equal(fill("只写测试", values), "做事\n\n只写测试");
+    assert.equal(fill("{{task}}", { ...values, task: "看 {{branch}}" }), "看 {{branch}}");
+  });
+  it("默认提示词里的占位符都认识，写错的不能保存", () => {
+    for (const text of Object.values(DEFAULT_PROMPTS)) assert.deepEqual(unknownPlaceholders(text), []);
+    const saved = teamSchema.safeParse({ ...team(), rework: { prompt: "{{isue}}" } });
+    assert.match(saved.error!.issues[0]!.message, /isue/);
+  });
+});
+
+describe("团队设置", () => {
+  it("写进 Issue 再读出来不变，提示词里有代码块也一样", () => {
+    const prompt = "先跑：\n```json\n{}\n```\n再看 <!-- 注释 -->";
+    const saved = team({ trunk: "bot/main", dev: { model: "a/b", prompt } });
+    const state = parseTeam(renderTeam(saved));
+    assert.deepEqual(state.status === "ready" && state.values, saved);
+    // 网页上编辑过的正文换行是 CRLF
+    assert.equal(parseTeam(renderTeam(saved).replaceAll("\n", "\r\n")).revision, state.revision);
+  });
+  it("别人改过就不覆盖", async () => {
+    const bodies: Record<number, string> = { 1: renderTeam(team()) };
+    const [mine, theirs] = [new TeamStore(dataDir()), new TeamStore(dataDir())];
+    const f = forge(bodies);
+    const { revision } = await mine.read("o/r", 1, f);
+    const saved = await theirs.save("o/r", 1, f, revision, team({ paused: true }));
+    assert.equal(saved.status, "saved");
+    assert.deepEqual(await mine.save("o/r", 1, f, revision, team({ trunk: "x" })), { status: "conflict" });
+    assert.match(bodies[1]!, /"paused": true/);
+  });
+  it("新建设置 Issue 沿用本机的设置", async () => {
+    const teams = new TeamStore(dataDir());
+    teams.init("o/r", "bot/main");
+    teams.init("o/r", "main");
+    const bodies: Record<number, string> = {};
+    assert.equal(await createSettingsIssue(teams, forge(bodies), "o/r"), 9);
+    const state = parseTeam(bodies[9]!);
+    assert.equal(state.status === "ready" && state.values.trunk, "bot/main");
+  });
+});
+
+describe("每轮读设置", () => {
+  const setup = (f: Forge, log: string[] = []) => new Loader({ machineId: "m", hostname: "主机", teams: new TeamStore(dataDir()), log: (m) => log.push(m), forge: () => f, sessions: () => ({}) as never });
+  const machine = (mode: string, issue?: number) => machineSchema.parse({ projects: [{ repo: "o/r", dir: "/x", mode, ...(issue && { issue }) }] });
+
+  it("设置 Issue 改坏时沿用上次有效的，并提醒一次；改好后恢复", async () => {
+    const bodies: Record<number, string> = { 1: renderTeam(team({ trunk: "a", paused: true })) };
+    const log: string[] = [];
+    const loader = setup(forge(bodies), log);
+    await loader.load(machine("on", 1));
+    bodies[1] = bodies[1]!.replace('"trunk": "a"', '"trunk": ""');
+    for (let i = 0; i < 2; i++) {
+      const { projects, incomplete } = await loader.load(machine("on", 1));
+      assert.deepEqual([projects[0]!.trunk, projects[0]!.paused, incomplete], ["a", true, false]);
+    }
+    assert.equal(log.length, 1);
+    assert.match(loader.problems.get("o/r")!, /沿用上次有效的：trunk：要填基准分支/);
+    bodies[1] = renderTeam(team({ trunk: "b" }));
+    assert.equal((await loader.load(machine("on", 1))).projects[0]!.trunk, "b");
+    assert.equal(loader.problems.size, 0);
+  });
+  it("从没读到过有效设置的项目不处理，也不能当作没有单", async () => {
+    const { projects, incomplete } = await setup(forge({})).load(machine("on", 1));
+    assert.deepEqual([projects.length, incomplete], [0, true]);
+  });
+  it("试跑不建标签，停用的不读", async () => {
+    const f = forge({}, { prepare: async () => assert.fail("试跑时不该写") });
+    const { projects } = await setup(f).load(machine("dry"));
+    assert.equal(projects[0]!.dryRun, true);
+    assert.deepEqual((await setup(f).load(machine("off"))).projects, []);
+  });
+  it("设置没变时一直用同一个会话接入", async () => {
+    const f = forge({ 1: renderTeam(team()) });
+    const loader = new Loader({ machineId: "m", hostname: "", teams: new TeamStore(dataDir()), log: () => {}, forge: () => f, sessions: () => ({}) as never });
+    const [a, b] = [await loader.load(machine("on", 1)), await loader.load(machine("on", 1))];
+    assert.equal(a.projects[0]!.sessions, b.projects[0]!.sessions);
+  });
+  it("分步的超时和提示词传到流程里", async () => {
+    const values = team({ dev: { model: "a/b", timeoutMinutes: 10 }, rework: { timeoutMinutes: 20, prompt: "改" }, reviewers: [{ id: "r", model: "c/d", timeoutMinutes: 30, prompt: "审" }] });
+    const { projects: [p] } = await setup(forge({ 1: renderTeam(values) })).load(machine("on", 1));
+    assert.deepEqual(p!.settings.timeouts, { dev: 600_000, rework: 1_200_000, reviewers: { r: 1_800_000 } });
+    assert.deepEqual(p!.prompts, { rework: "改", reviewers: { r: "审" } });
+    assert.deepEqual(p!.settings.reviewers, [{ id: "r", model: "c/d", account: "c" }]);
+  });
+});
+
+describe("添加项目", () => {
+  it("从 origin 地址认出仓库", () => {
+    for (const url of ["git@github.com:o/r.git", "https://github.com/o/r", "https://github.com/o/r.git/", "ssh://git@github.com:22/o/r.git", "git@work-alias:o/r.git"]) assert.equal(repoIn(url), "o/r", url);
+  });
+  it("目录不对时说清楚", async () => {
+    const { problems } = await inspect(() => forge({}), { dir: "/没有这个目录" });
+    assert.match(problems[0]!, /本机没有这个目录/);
+    assert.match((await inspect(() => forge({}), { dir: dataDir() })).problems[0]!, /不是 git 仓库/);
+  });
+});

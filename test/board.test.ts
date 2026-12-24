@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { visible, duration, timeText } from "../client/format.ts";
+import { cardOf, commandsOf, labelChange } from "../server/board.ts";
+import { lastWriter } from "../server/flow.ts";
+import type { JournalEntry, Local, PullRequest, Session, Task } from "../server/model.ts";
+import { settings } from "./world.ts";
+
+const NOW = 10_000_000;
+const claim = { id: 1, machine: "m", name: "一号机", round: 1, fresh: true, since: 100, at: 200 };
+const task = (over: Partial<Task> = {}, journal: JournalEntry[] = []): Task => ({
+  ref: "issue:7", project: "o/r", issue: { open: true, labels: { "auto:in-progress": 200 }, dependencies: [], hasOpenChildren: false },
+  claims: [claim], notes: {}, ...over, journal: journal.map((e) => ({ ...e, round: 1 })),
+});
+const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
+  number: 9, state: "open", draft: false, head: "h", headAt: 300, stacked: false, labels: { "auto:pr": 300 }, ci: "passed", mergeable: "clean", verdicts: [], feedback: [], ...over,
+});
+const adopted: JournalEntry = { type: "adopted" };
+const card = (t: Task, local: Local = { sessions: [] }, o: { machine?: string; dryRun?: boolean } = {}) =>
+  cardOf(
+    {
+      project: { repo: "o/r", settings: settings(), dryRun: o.dryRun ?? false },
+      snapshot: { task: t, title: "标题", url: "issue", prUrl: "pr", branch: "b", upstream: [] },
+      observed: { local, quota: {}, view: { workspaceId: "w", sessions: Object.fromEntries(local.sessions.map((s) => [s.id, { title: s.id, model: "a/m" }])) } },
+    },
+    { machine: o.machine ?? "m", now: NOW, paused: false },
+  );
+const at = (t: Task, local?: Local) => { const c = card(t, local); return c && [c.column, c.step]; };
+const queued = (dependencies: Extract<Task["issue"], object>["dependencies"], hasOpenChildren = false) =>
+  task({ claims: [], issue: { open: true, labels: { "auto:queued": 50 }, dependencies, hasOpenChildren } });
+const dep = (number: number, over = {}) => ({ number, open: true, notPlanned: false, doneLabel: false, claimed: true, pr: "none" as const, ...over });
+
+describe("卡片放在哪一列", () => {
+  it("排队时写明在等什么", () => {
+    assert.deepEqual(at(queued([])), ["queued", "等名额"]);
+    assert.deepEqual(at(queued([dep(1), dep(2, { doneLabel: true }), dep(3)])), ["queued", "等 #1、#3 做完"]);
+    assert.deepEqual(at(queued([], true)), ["queued", "等子单都关闭"]);
+    assert.deepEqual(at(queued("unreadable")), ["queued", "依赖写法读不出来"]);
+  });
+  it("没打标签的、停手的、已经结束的都不显示", () => {
+    assert.equal(at(task({ claims: [], issue: { ...task().issue!, labels: {} } })), undefined);
+    assert.equal(at(task({ pr: pr({ labels: {} }) }, [adopted])), undefined);
+    assert.equal(at(task({ pr: pr({ state: "merged", lastClosedAt: 900 }) }, [adopted])), undefined);
+  });
+  it("进行中写明做到哪一步", () => {
+    assert.deepEqual(at(task()), ["working", "开发"]);
+    assert.deepEqual(at(task({ pr: pr({ ci: "pending" }) }, [adopted])), ["working", "等 CI"]);
+    assert.deepEqual(at(task({ pr: pr() }, [adopted])), ["working", "审核 0/2"]);
+    assert.deepEqual(at(task({ pr: pr({ verdicts: [{ reviewer: "a", head: "h", pass: true }, { reviewer: "b", head: "旧的", pass: true }] }) }, [adopted])), ["working", "审核 1/2"]);
+    const rework: JournalEntry = { type: "rework", cause: "ci", row: 0, head: "h", feedback: [] };
+    assert.deepEqual(at(task({ pr: pr() }, [adopted, rework])), ["working", "返工第 1 次：CI 失败"]);
+  });
+  it("停下时写明原因和要做的事", () => {
+    const c = card(task({}, [{ type: "stop", reason: "needs_answer" }]))!;
+    assert.deepEqual([c.column, c.todo], ["attention", "评论说明怎么定"]);
+  });
+  it("完成后只提示变化", () => {
+    const done = task({
+      pr: pr({ stacked: true, mergeable: "conflict", head: "h2", feedback: ["c1"], labels: { "auto:pr": 300, "auto:ready": 800 } }),
+      issue: { open: true, labels: { "auto:done": 800 }, dependencies: [dep(3, { doneLabel: true, pr: "open" }), dep(4, { pr: "merged" })], hasOpenChildren: false },
+    }, [adopted, { type: "done", head: "h" }, { type: "handed-over" }]);
+    const c = card(done)!;
+    assert.deepEqual([c.column, c.since, c.until], ["done", 200, 800]);
+    assert.deepEqual(c.hints, ["有冲突", "完成后有新提交", "有新评论", "先合并 #3 的 PR"]);
+  });
+});
+
+describe("卡片上的机器和会话", () => {
+  const session = (id: string, over: Partial<Session> = {}): Session => ({ id, role: "writer", state: "ended", startedAt: 1, lastActivityAt: 1, turns: [], ...over });
+  it("别的机器的单显示机器名，不能打开工作区", () => {
+    const c = card(task(), { sessions: [] }, { machine: "别的" })!;
+    assert.deepEqual([c.machine, c.workspaceId], [{ name: "一号机", mine: false }, undefined]);
+  });
+  it("返工回到最近改代码的会话，人可以改选；之后又有人动过别的会话就跟着走", () => {
+    const [a, b] = [session("a", { lastActivityAt: 10 }), session("b", { lastActivityAt: 20 })];
+    assert.equal(lastWriter([a, b])!.id, "b");
+    const chosen = { ...a, chosenAt: 30 };
+    assert.equal(lastWriter([chosen, b])!.id, "a");
+    assert.equal(lastWriter([chosen, { ...b, lastActivityAt: 40 }])!.id, "b");
+    assert.deepEqual(card(task(), { sessions: [chosen, b, session("r", { role: "review" })] })!.writers.map((w) => [w.id, w.current]), [["a", true], ["b", false]]);
+  });
+});
+
+describe("卡片上的按钮", () => {
+  const press = (t: Task, command: "continue" | "stop" | "unqueue" | "release") => {
+    assert.ok(commandsOf(t).includes(command), command);
+    return labelChange(t, command);
+  };
+  const stop: JournalEntry = { type: "stop", reason: "needs_answer" };
+  it("继续：没有 PR 打在 Issue 上，有 PR 打在 PR 上；已经打了就不再给", () => {
+    assert.deepEqual(press(task({}, [stop]), "continue"), { target: "issue", add: ["auto:queued"], remove: [] });
+    assert.deepEqual(press(task({ pr: pr() }, [adopted, stop]), "continue"), { target: "pr", add: ["auto:resume"], remove: [] });
+    assert.ok(!commandsOf(task({ pr: pr({ labels: { "auto:pr": 1, "auto:resume": 500 } }) }, [adopted, stop])).includes("continue"));
+  });
+  it("停手去掉 auto:pr；没有 PR 的只能关单", () => {
+    assert.deepEqual(press(task({ pr: pr() }, [adopted]), "stop"), { target: "pr", add: [], remove: ["auto:pr"] });
+    assert.deepEqual(commandsOf(task()), ["release", "close"]);
+  });
+  it("换机器：有 Issue 打在 Issue 上，没有才打在 PR 上", () => {
+    assert.equal(press(task({ pr: pr() }, [adopted]), "release").target, "issue");
+    const { issue: _, ...alone } = task({ ref: "pr:9", pr: pr({ labels: { "auto:pr": 50 } }) }, [adopted]);
+    assert.equal(press(alone, "release").target, "pr");
+  });
+  it("取消排队去掉的是让它排队的那个标签", () => {
+    assert.deepEqual(press(queued([]), "unqueue"), { target: "issue", add: [], remove: ["auto:queued"] });
+    const done = task({ pr: pr({ labels: { "auto:pr": 1, "auto:ready": 2, "auto:resume": 900 } }) }, [adopted, { type: "done", head: "h" }, { type: "handed-over" }]);
+    assert.deepEqual(at(done), ["queued", "等名额，继续返工"]);
+    assert.deepEqual(press(done, "unqueue").remove, ["auto:resume"]);
+    const { issue: _, ...alone } = task({ ref: "pr:9", claims: [], pr: pr() });
+    assert.deepEqual(press(alone, "unqueue").remove, ["auto:pr"]);
+  });
+  it("只读试跑的项目没有按钮", () => assert.deepEqual(card(task(), undefined, { dryRun: true })!.commands, []));
+});
+
+describe("面板的显示", () => {
+  const MINUTE = 60_000;
+  it("时间", () => {
+    assert.deepEqual([0, 5, 60, 90, 3000].map((m) => duration(m * MINUTE)), ["不到 1 分钟", "5 分钟", "1 小时", "1 小时 30 分", "2 天"]);
+    assert.equal(timeText({ column: "done", since: 0, until: 30 * MINUTE }, 90 * MINUTE), "用了 30 分钟，1 小时前完成");
+  });
+  it("默认只看 7 天内完成的；按机器筛选时留着没人接的单", () => {
+    const now = 30 * 24 * 60 * MINUTE;
+    const old = { ...card(task())!, column: "done" as const, until: 1 };
+    const waiting = card(queued([]))!;
+    const mine = card(task())!;
+    const none = { repo: "", machine: "", allDone: false };
+    assert.equal(visible([old], none, now).length, 0);
+    assert.equal(visible([old], { ...none, allDone: true }, now).length, 1);
+    assert.deepEqual(visible([mine, waiting], { ...none, machine: "二号机" }, now), [waiting]);
+  });
+});

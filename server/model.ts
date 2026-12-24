@@ -1,0 +1,224 @@
+/** 一张单的事实、设置和动作。时间都是毫秒；平台上的时间用平台给的，不用本机时钟。 */
+
+export type Time = number;
+/** `issue:12` 或 `pr:34` */
+export type Ref = string;
+
+export const ISSUE_STATUS = ["auto:qa", "auto:queued", "auto:in-progress", "auto:blocked", "auto:failed", "auto:done"] as const;
+export const PR_STATUS = ["auto:reviewing", "auto:fixing", "auto:ready", "auto:stopped"] as const;
+export type Label =
+  | (typeof ISSUE_STATUS)[number]
+  | (typeof PR_STATUS)[number]
+  | "auto:pr"
+  | "auto:resume"
+  | "auto:release"
+  | "auto:quota";
+
+/** 标签和它最近一次打上的时间 */
+export type Labels = Partial<Record<Label, Time>>;
+
+// ---- 平台上的事实：所有机器看到的都一样 ----
+
+export interface Task {
+  ref: Ref;
+  project: string;
+  /** 没有 Issue 的 PR 为空 */
+  issue?: Issue;
+  /** 从这张单的工作分支开出的最新一个 PR */
+  pr?: PullRequest;
+  claims: Claim[];
+  journal: JournalEvent[];
+  /** 程序留的提示，按 key 原地更新 */
+  notes: Record<string, string>;
+}
+
+export interface Issue {
+  open: boolean;
+  /** 最近一次关闭的时间，重开后仍保留 */
+  lastClosedAt?: Time;
+  labels: Labels;
+  dependencies: Dependency[] | "unreadable";
+  hasOpenChildren: boolean;
+}
+
+export interface Dependency {
+  number: number;
+  open: boolean;
+  notPlanned: boolean;
+  doneLabel: boolean;
+  claimed: boolean;
+  pr: "none" | "open" | "merged" | "closed";
+}
+
+export interface PullRequest {
+  number: number;
+  state: "open" | "merged" | "closed";
+  draft: boolean;
+  /** 最近一次关闭或合并的时间，重开后仍保留 */
+  lastClosedAt?: Time;
+  head: string;
+  headAt: Time;
+  /** 目标是前置分支或合成分支，不是主干 */
+  stacked: boolean;
+  labels: Labels;
+  ci: "none" | "pending" | "passed" | "failed";
+  mergeable: "unknown" | "clean" | "conflict";
+  /** 按发布顺序 */
+  verdicts: Verdict[];
+  /** 人写的评论和未解决讨论的编号 */
+  feedback: string[];
+}
+
+export interface Verdict {
+  reviewer: string;
+  head: string;
+  pass: boolean;
+  /** 返工说明无需修改后的复审，值为当时的 epoch */
+  recheck?: number;
+}
+
+export interface Claim {
+  /** 平台的评论编号，递增 */
+  id: number;
+  machine: string;
+  round: number;
+  /** 响应的是哪次打标签。之后发生的关闭、转交才算数，不受读到旧数据影响。 */
+  since: Time;
+  /** true 是从头开始，false 是接手别的机器 */
+  fresh: boolean;
+  /** 机器名和认领的时间，只用来显示 */
+  name?: string;
+  at?: Time;
+}
+
+export type ReworkCause = "review" | "ci" | "conflict" | "feedback";
+
+export const BLOCKED_REASONS = ["needs_answer", "dependency_conflict", "dependency_void", "conflict", "disputed"] as const;
+export const FAILED_REASONS = [
+  "rework_exhausted",
+  "review_rejected",
+  "ci_failed",
+  "ci_missing",
+  "session_crashed",
+  "session_stuck",
+  "no_result",
+  "no_verdict",
+  "unpushed",
+] as const;
+export type StopReason = (typeof BLOCKED_REASONS)[number] | (typeof FAILED_REASONS)[number];
+
+/** 进度记录。只有归属的机器会追加。 */
+export type JournalEvent = { round: number } & JournalEntry;
+export type JournalEntry =
+  | { type: "adopted" }
+  | { type: "rework"; cause: ReworkCause; row: number; head: string; feedback: string[] }
+  | { type: "rework-end"; result: "pushed" | "declined" }
+  | { type: "stop"; reason: StopReason; voided?: number[] }
+  | { type: "continue"; labelAt: Time }
+  | { type: "done"; head: string }
+  /** 完成的标签已经打好，从此不再动它 */
+  | { type: "handed-over" }
+  /** 人去掉了 auto:pr */
+  | { type: "off" };
+
+// ---- 本机的事实 ----
+
+export interface Local {
+  sessions: Session[];
+  workspace?: Workspace;
+}
+
+export interface Workspace {
+  /** 没有未提交或未推送的内容 */
+  clean: boolean;
+  /** 起始分支是否包含全部前置 */
+  base: "missing" | "conflict" | "ready";
+}
+
+export interface Session {
+  id: string;
+  /** 认不出来源的会话按 writer 算 */
+  role: "writer" | "review";
+  reviewer?: string;
+  /** 审核的提交 */
+  head?: string;
+  state: "running" | "ended" | "quota" | "unknown";
+  startedAt: Time;
+  lastActivityAt: Time;
+  /** 人最近一次发消息 */
+  humanAt?: Time;
+  /** 人在面板上指定返工回到这个会话的时间 */
+  chosenAt?: Time;
+  stopRequestedAt?: Time;
+  /** 程序派的活，人发的消息不在里面 */
+  turns: Turn[];
+}
+
+export interface Turn {
+  key: string;
+  /** 会话结束后才有；没有就当作崩溃 */
+  outcome?: Outcome;
+  /** 会话最后写给人看的说明 */
+  report?: string;
+}
+
+export type Outcome =
+  | { kind: "finished" }
+  | { kind: "declined" }
+  | { kind: "question" }
+  | { kind: "crashed" }
+  | { kind: "verdict"; head: string; pass: boolean }
+  | { kind: "malformed" };
+
+// ---- 设置 ----
+
+export interface Agent {
+  /** `提供方/模型`，和下面两项一起原样交给 sessions */
+  model: string;
+  thinking?: string;
+  mode?: string;
+  /** 额度按账号算 */
+  account: string;
+}
+
+export interface FlowSettings {
+  dev: Agent;
+  requireCi: boolean;
+  fixConflicts: boolean;
+  reviewers: (Agent & { id: string })[];
+  reviewInParallel: boolean;
+  rework: { enabled: boolean; rows: ReworkRow[]; max: number };
+  /** 会话崩溃或审核没有结论时，再试几次 */
+  retries: number;
+  /** 多久没有新活动算卡死；reviewers 按审核者的名字 */
+  timeouts: { dev: Time; rework: Time; reviewers: Record<string, Time> };
+  /** 要求 CI 却一直没有出现，等多久 */
+  ciGrace: Time;
+  archive: boolean;
+}
+
+export type ReworkRow = { session: "original" } | { session: "new"; agent: Agent };
+
+export interface Limits {
+  total?: number;
+  perProject: Record<string, number | undefined>;
+}
+
+// ---- 动作：按顺序执行，前一个失败就不再往下 ----
+
+export type Prompt = "base" | "dev" | "rework" | "review" | "recheck" | "tidy" | "verdict";
+
+export type Action =
+  | { type: "label"; target: "issue" | "pr"; add: Label[]; remove: Label[] }
+  | { type: "append"; entry: JournalEntry }
+  | { type: "note"; target: "issue" | "pr"; key: string; value: string }
+  | { type: "verdict"; verdict: Verdict }
+  | { type: "retarget" }
+  | { type: "prepare-base" }
+  | { type: "start"; key: string; prompt: Prompt; role: Session["role"]; agent: Agent; reviewer?: string; head?: string }
+  /** 在已有会话里派一件新活 */
+  | { type: "send"; session: string; key: string; prompt: Prompt }
+  | { type: "stop"; session: string }
+  /** 审核会话改了文件：这些结论作废，工作树恢复到待审提交 */
+  | { type: "discard-reviews"; sessions: string[] }
+  | { type: "archive" };

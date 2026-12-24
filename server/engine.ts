@@ -1,0 +1,450 @@
+import { cardOf, commandsOf, labelChange } from "./board.ts";
+import type { Board, Command } from "../shared/board.ts";
+import type { Job } from "../shared/settings.ts";
+import { decide, holdsSlot } from "./flow.ts";
+import type { Forge, Snapshot } from "./forge/forge.ts";
+import { noteText, stopText } from "./forge/texts.ts";
+import { progressOf } from "./journal.ts";
+import type { Action, FlowSettings, Local, Ref, Time } from "./model.ts";
+import { currentClaim } from "./ownership.ts";
+import { Periodic } from "./periodic.ts";
+import { basePrompt, devPrompt, reviewPrompt, reworkPrompt, tidyPrompt, verdictPrompt, type PromptContext } from "./prompts.ts";
+import { plan } from "./scheduler.ts";
+import type { Observed, Sessions } from "./sessions/sessions.ts";
+
+export interface Project {
+  repo: string;
+  trunk: string;
+  /** 设置页里改过的提示词，没改的用默认 */
+  prompts: { dev?: string; rework?: string; reviewers: Record<string, string> };
+  /** 本机在这个项目里同时做几张单 */
+  limit?: number;
+  /** 只记录打算做什么，什么都不写 */
+  dryRun: boolean;
+  paused: boolean;
+  settings: FlowSettings;
+  jobs: Job[];
+  /** 本机参不参与抢定时任务 */
+  joinJobs: boolean;
+  forge: Forge;
+  sessions: Sessions;
+}
+
+/** 一轮开始时的设置，这一轮里不变 */
+export interface Setup {
+  machine: { id: string; name: string };
+  /** 本机合计同时做几张单 */
+  total?: number;
+  paused: boolean;
+  projects: Project[];
+  /** 有启用的项目没读到设置 */
+  incomplete: boolean;
+}
+
+export interface EngineOptions {
+  load(): Promise<Setup>;
+  log(message: string): void;
+  /** 认领后等多久再看谁赢 */
+  claimWait?: Time;
+}
+
+/** 一轮里同一张单最多走几步，防止事实不收敛时停不下来 */
+const MAX_STEPS = 20;
+const CLAIM_WAIT: Time = 3000;
+
+interface Item {
+  project: Project;
+  ref: Ref;
+  snapshot: Snapshot;
+  observed: Observed;
+}
+
+/** 读取 → 计算 → 执行。做什么由 flow 和 scheduler 决定，这里只照做。 */
+export class Engine {
+  private readonly o: EngineOptions;
+  /** 每张单的进度记录至少有这么长；读到更短的是旧数据 */
+  private readonly written = new Map<string, number>();
+  /** 只读试跑时每张单上次的打算，没变就不重复记 */
+  private readonly plans = new Map<string, string>();
+  private planning = new Map<string, string[]>();
+  private setup?: Setup;
+  /** 每张单最近一次读到的样子，给面板看 */
+  private readonly seen = new Map<string, Item>();
+  private readAt = 0;
+  private running?: Promise<void>;
+  private again = false;
+
+  private readonly periodic: Periodic;
+
+  constructor(options: EngineOptions) {
+    this.o = options;
+    this.periodic = new Periodic({ log: options.log, now: Date.now, wait: () => this.claimed() });
+  }
+
+  /** 正在跑时再调用，会在跑完后补一轮 */
+  tick(): Promise<void> {
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    this.running = this.loop().finally(() => delete this.running);
+    return this.running;
+  }
+
+  /** 没读全的项目留着上次看到的单，免得面板上一闪一闪 */
+  private remember(setup: Setup, results: { project: Project; items: Item[]; complete: boolean }[]): void {
+    for (const [key, item] of this.seen) {
+      const result = results.find((r) => r.project.repo === item.project.repo);
+      if (!result || result.complete) this.seen.delete(key);
+      else item.project = result.project;
+    }
+    for (const { items } of results) for (const item of items) this.seen.set(keyOf(item), item);
+    if (setup.projects.length) this.readAt = Date.now();
+  }
+
+  board(now = Date.now()): Board {
+    if (!this.setup) return { readAt: 0, used: 0, projects: [], cards: [], jobs: [] };
+    const { machine, total, paused, projects } = this.setup;
+    const items = [...this.seen.values()];
+    const mine = items.filter((i) => !i.project.dryRun && currentClaim(i.snapshot.task)?.machine === machine.id && holdsSlot(i.snapshot.task));
+    return {
+      readAt: this.readAt,
+      used: mine.length,
+      ...(total !== undefined && { total }),
+      projects: projects.map((p) => ({
+        repo: p.repo, dryRun: p.dryRun, paused: p.paused, used: mine.filter((i) => i.project === p).length, ...(p.limit !== undefined && { limit: p.limit }),
+      })),
+      cards: items.flatMap((item) => cardOf(item, { machine: machine.id, now, paused: paused || item.project.paused }) ?? []),
+      jobs: this.periodic.cards(projects, now),
+    };
+  }
+
+  /** 面板上的按钮，等同于人改标签 */
+  async command(repo: string, ref: Ref, command: Command): Promise<void> {
+    const project = this.projectOf(repo);
+    const { task } = await project.forge.read(ref);
+    if (!commandsOf(task).includes(command)) throw new Error("这张单刚刚变了，看一下最新状态再操作");
+    if (command === "close") await project.forge.closeIssue(Number(ref.split(":")[1]));
+    else {
+      const { target, add, remove } = labelChange(task, command);
+      await project.forge.label(target === "issue" ? Number(ref.split(":")[1]) : task.pr!.number, add, remove);
+    }
+    await this.look(project, ref);
+  }
+
+  async choose(repo: string, ref: Ref, session: string): Promise<void> {
+    const project = this.projectOf(repo);
+    await project.sessions.choose(session);
+    await this.look(project, ref);
+  }
+
+  private projectOf(repo: string): Project {
+    const project = this.setup?.projects.find((p) => p.repo === repo);
+    if (!project) throw new Error(`${repo} 没有启用`);
+    if (project.dryRun) throw new Error(`${repo} 是只读试跑，不能操作`);
+    return project;
+  }
+
+  private async look(project: Project, ref: Ref): Promise<void> {
+    const item = await this.read(project, ref);
+    if (item) this.seen.set(keyOf(item), item);
+  }
+
+  /** 等正在跑的这一轮结束，不再补 */
+  async idle(): Promise<void> {
+    this.again = false;
+    await this.running?.catch(() => {});
+  }
+
+  private async loop(): Promise<void> {
+    do {
+      this.again = false;
+      await this.round();
+    } while (this.again);
+  }
+
+  private async round(): Promise<void> {
+    const setup = (this.setup = await this.o.load());
+    this.planning = new Map();
+    const results = await Promise.all(setup.projects.map(async (project) => ({ project, ...(await this.readProject(project)) })));
+    const items = results.flatMap((r) => r.items);
+    this.remember(setup, results);
+    const granted = new Set<string>();
+    // 有单没读到就算不准名额，这一轮不接新单
+    const live = results.filter((r) => !r.project.dryRun);
+    if (!setup.incomplete && live.every((r) => r.complete)) await this.allocate(live.flatMap((r) => r.items), granted);
+    // 试跑的项目各算各的，不占真正的名额
+    for (const r of results) if (r.project.dryRun && r.complete) await this.allocate(r.items, granted);
+    await each(items, 4, (item) => this.guard(item, () => this.advance(item, granted.has(keyOf(item)), items)));
+    this.reportPlans();
+    await each(setup.projects, 4, async (project) => {
+      try {
+        await this.periodic.round(project, { machine: setup.machine, paused: setup.paused });
+      } catch (error) {
+        this.o.log(`${project.repo} 定时任务读取失败：${messageOf(error)}`);
+      }
+    });
+  }
+
+  async runJob(repo: string, id: string): Promise<void> {
+    await this.periodic.runNow(this.projectOf(repo), { machine: this.setup!.machine, paused: this.setup!.paused }, id);
+  }
+
+  private reportPlans(): void {
+    for (const key of this.plans.keys()) if (!this.planning.has(key)) this.plans.delete(key);
+    for (const [key, messages] of this.planning) {
+      const text = messages.join("；");
+      if (this.plans.get(key) === text) continue;
+      this.plans.set(key, text);
+      this.o.log(`[只读] ${text}`);
+    }
+  }
+
+  private async readProject(project: Project): Promise<{ items: Item[]; complete: boolean }> {
+    try {
+      // 只读试跑不更新本地仓库
+      if (!project.dryRun) await project.sessions.refresh();
+      const refs = [...new Set([...(await project.forge.list()), ...(await project.sessions.refs())])];
+      const items: Item[] = [];
+      let complete = true;
+      await each(refs, 4, async (ref) => {
+        try {
+          const item = await this.read(project, ref);
+          if (item) items.push(item);
+          else complete = false;
+        } catch (error) {
+          complete = false;
+          this.o.log(`${project.repo} ${ref} 读取失败：${messageOf(error)}`);
+        }
+      });
+      return { items, complete };
+    } catch (error) {
+      this.o.log(`${project.repo} 读取失败：${messageOf(error)}`);
+      return { items: [], complete: false };
+    }
+  }
+
+  private async read(project: Project, ref: Ref): Promise<Item | undefined> {
+    const snapshot = await project.forge.read(ref);
+    if (snapshot.task.journal.length < (this.written.get(`${project.repo}/${ref}`) ?? 0)) return undefined;
+    return { project, ref, snapshot, observed: await project.sessions.read(snapshot) };
+  }
+
+  private async allocate(items: Item[], granted: Set<string>): Promise<void> {
+    const { machine, total, paused, projects } = this.setup!;
+    // 不同项目的编号会重复，计算名额时用带仓库的编号
+    const tasks = items.map((item) => ({ ...item.snapshot.task, ref: keyOf(item) }));
+    const perProject = Object.fromEntries(projects.map((p) => [p.repo, p.limit]));
+    const { grants, claims } = plan(tasks, machine.id, { perProject, ...(total !== undefined && { total }) });
+    for (const ref of grants) granted.add(ref);
+    const claimed: Item[] = [];
+    for (const { ref, offer } of claims) {
+      const item = items.find((i) => keyOf(i) === ref)!;
+      if (paused || item.project.paused) continue;
+      this.say(item, `认领第 ${offer.round} 轮`);
+      if (item.project.dryRun) continue;
+      await this.guard(item, async () => {
+        await item.project.forge.claim(item.ref, machine, offer);
+        claimed.push(item);
+      });
+    }
+    if (!claimed.length) return;
+    await this.claimed();
+    for (const item of claimed) {
+      await this.guard(item, async () => {
+        const fresh = await this.read(item.project, item.ref);
+        if (fresh) Object.assign(item, fresh);
+      });
+    }
+  }
+
+  /** 认领后等别的机器的评论也能读到，再看谁赢 */
+  private claimed(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, this.o.claimWait ?? CLAIM_WAIT));
+  }
+
+  /** 一步一步往前走，直到没事可做，或者要等 */
+  private async advance(item: Item, granted: boolean, all: Item[]): Promise<void> {
+    let before = "";
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const { project, snapshot, observed } = item;
+      const actions = decide(snapshot.task, observed.local, {
+        machine: this.setup!.machine.id,
+        now: Date.now(),
+        settings: project.settings,
+        granted,
+        paused: this.setup!.paused || project.paused,
+        quota: quotaOf(all),
+      });
+      const planned = JSON.stringify(actions);
+      // 和上一步一样，说明平台还没反映出来，下一轮再看
+      if (!actions.length || planned === before) return;
+      before = planned;
+      for (const action of actions) {
+        this.say(item, describe(action));
+        if (project.dryRun) continue;
+        if (!(await this.allowed(item, action))) return;
+        await this.perform(item, action);
+      }
+      if (project.dryRun) return;
+      const next = await this.read(project, item.ref);
+      if (!next) return;
+      Object.assign(item, next);
+    }
+    this.say(item, `连续走了 ${MAX_STEPS} 步还没停，下一轮再继续`);
+  }
+
+  /** 除了停会话，每个动作前都重新核对归属 */
+  private async allowed({ project, ref, snapshot }: Item, action: Action): Promise<boolean> {
+    if (action.type === "stop") return true;
+    const owner = await project.forge.owner(ref);
+    if (owner === undefined && !currentClaim(snapshot.task)) return action.type === "note";
+    return owner === this.setup!.machine.id;
+  }
+
+  private async perform(item: Item, action: Action): Promise<void> {
+    const { project: { forge, sessions }, ref, snapshot, observed: { local } } = item;
+    const { task } = snapshot;
+    const pr = task.pr?.number;
+    const issue = task.issue ? Number(ref.split(":")[1]) : undefined;
+    const numberOf = (target: "issue" | "pr") => (target === "issue" ? issue! : pr!);
+    switch (action.type) {
+      case "label":
+        return forge.label(numberOf(action.target), action.add, action.remove);
+      case "note":
+        return forge.note(numberOf(action.target), action.key, action.value, noteText(action.key, action.value));
+      case "append": {
+        const { entry } = action;
+        const round = currentClaim(task)!.round;
+        const id = `${round}/${task.journal.length}`;
+        // 先留言再记录：中途崩溃时重来一遍，同一个 key 不会发两条
+        if (entry.type === "stop") {
+          const report = lastReport(local);
+          const body = stopText(entry.reason, { hasPr: pr !== undefined, machine: this.setup!.machine.name, workspace: `#${ref.split(":")[1]} ${snapshot.title}`, ...(report && { report }) });
+          await forge.note((issue ?? pr)!, `stop:${id}`, entry.reason, body);
+        }
+        if (entry.type === "rework-end") {
+          const report = reportOf(local, `${ref}/${round}/rework/${progressOf(task).epoch}/${progressOf(task).reworks.length}/`);
+          const title = entry.result === "declined" ? "回应：无需修改" : "回应：已修改";
+          if (report) await forge.note(pr!, `reply:${id}`, entry.result, `**${title}**\n\n${report}`, { forSessions: true });
+        }
+        await forge.append(ref, pr, entry, round);
+        this.written.set(keyOf(item), task.journal.length + 1);
+        return;
+      }
+      case "verdict": {
+        const { verdict } = action;
+        const title = `## ${verdict.recheck === undefined ? "审核" : "复审"} · ${verdict.reviewer} · ${verdict.pass ? "通过" : "不通过"}`;
+        return forge.verdict(pr!, verdict, `${title}\n\n提交 ${verdict.head}\n\n${verdictReport(local, verdict.reviewer, verdict.head) ?? ""}`);
+      }
+      case "retarget":
+        return forge.retarget(pr!, item.project.trunk);
+      case "prepare-base":
+        return sessions.prepareBase(snapshot);
+      case "start": {
+        const { type: _type, prompt, ...launch } = action;
+        return sessions.start(snapshot, { ...launch, title: titleOf(action.key, action.reviewer), text: this.text(item, prompt, false, action) });
+      }
+      case "send": {
+        const session = local.sessions.find((s) => s.id === action.session) ?? {};
+        return sessions.send(snapshot, action.session, action.key, this.text(item, action.prompt, true, session));
+      }
+      case "stop":
+        return sessions.stop(action.session);
+      case "discard-reviews":
+        return sessions.discard(snapshot, action.sessions, task.pr!.head);
+      case "archive":
+        return sessions.archive(snapshot);
+    }
+  }
+
+  private text({ project, snapshot, observed }: Item, prompt: Extract<Action, { type: "start" }>["prompt"], resuming: boolean, { head, reviewer }: { head?: string; reviewer?: string }): string {
+    const c: PromptContext = {
+      repo: project.repo,
+      words: project.forge.words,
+      trunk: project.trunk,
+      snapshot,
+      resuming,
+      ...(observed.base && { base: observed.base }),
+    };
+    const { reworks } = progressOf(snapshot.task);
+    const { prompts } = project;
+    switch (prompt) {
+      case "base": return basePrompt(c);
+      case "dev": return devPrompt(c, prompts.dev);
+      case "rework": return reworkPrompt(c, { cause: reworks.at(-1)!.cause, attempt: reworks.length }, prompts.rework);
+      case "review":
+      case "recheck": return reviewPrompt(c, { head: head!, recheck: prompt === "recheck", stacked: snapshot.task.pr!.stacked }, prompts.reviewers[reviewer!]);
+      case "tidy": return tidyPrompt(c);
+      case "verdict": return verdictPrompt(head!);
+    }
+  }
+
+  private async guard(item: Item, work: () => Promise<void>): Promise<void> {
+    try {
+      await work();
+    } catch (error) {
+      this.say(item, `出错，下一轮再试：${messageOf(error)}`);
+    }
+  }
+
+  private say(item: Item, message: string): void {
+    const { repo, dryRun } = item.project;
+    const line = `${repo} ${item.ref} ${message}`;
+    if (!dryRun) return this.o.log(line);
+    const plan = this.planning.get(keyOf(item));
+    if (plan) plan.push(message);
+    else this.planning.set(keyOf(item), [line]);
+  }
+}
+
+const keyOf = (item: Item) => `${item.project.repo}/${item.ref}`;
+
+/** 同一个账号的额度，所有单一起算 */
+function quotaOf(items: Item[]): Record<string, Time> {
+  const quota: Record<string, Time> = {};
+  for (const { observed } of items) {
+    for (const [account, until] of Object.entries(observed.quota)) quota[account] = Math.max(quota[account] ?? 0, until);
+  }
+  return quota;
+}
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function describe(action: Action): string {
+  switch (action.type) {
+    case "start": return `开会话 ${action.key}（${action.agent.model}）`;
+    case "send": return `续接会话 ${action.key}`;
+    case "label": return `标签 ${action.target} ${[...action.add.map((l) => `+${l}`), ...action.remove.map((l) => `-${l}`)].join(" ")}`;
+    case "append": return `记录 ${JSON.stringify(action.entry)}`;
+    default: return JSON.stringify(action);
+  }
+}
+
+/** key 形如 issue:7/1/review/0/<head>/first/甲/0 */
+function titleOf(key: string, reviewer?: string): string {
+  const [, , step, , n] = key.split("/");
+  if (step === "review") return `审核 · ${reviewer} · ${n!.slice(0, 7)}`;
+  if (step === "rework") return `返工 ${n}`;
+  return step === "base" ? "合并前置" : "开发";
+}
+
+function lastReport(local: Local): string | undefined {
+  const last = local.sessions.filter((s) => s.turns.length).sort((a, b) => a.lastActivityAt - b.lastActivityAt).at(-1);
+  return last?.turns.at(-1)?.report;
+}
+
+function reportOf(local: Local, prefix: string): string | undefined {
+  return local.sessions.flatMap((s) => s.turns).findLast((t) => t.key.startsWith(prefix) && t.report)?.report;
+}
+
+function verdictReport(local: Local, reviewer: string, head: string): string | undefined {
+  const turns = local.sessions.filter((s) => s.reviewer === reviewer).sort((a, b) => a.startedAt - b.startedAt).flatMap((s) => s.turns);
+  return turns.findLast((t) => t.outcome?.kind === "verdict" && t.outcome.head === head)?.report;
+}
+
+async function each<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: limit }, async () => {
+    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await work(item);
+  }));
+}

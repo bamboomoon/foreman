@@ -1,0 +1,550 @@
+/** 架构文档里的规则，逐条对照 */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, test } from "node:test";
+import { decide, stageOf, type Context } from "../server/flow.ts";
+import type {
+  Action, Claim, Dependency, Issue, JournalEntry, Limits, Local, Outcome, PullRequest, Session, Task,
+} from "../server/model.ts";
+import { claimOffer, currentClaim, dependencyState } from "../server/ownership.ts";
+import { plan } from "../server/scheduler.ts";
+import { MINUTE, settings } from "./world.ts";
+
+const NOW = 1_000 * MINUTE;
+const agent = { model: "m", account: "main" };
+
+const claim = (over: Partial<Claim> = {}): Claim => ({ id: 1, machine: "me", round: 1, since: 10, fresh: true, ...over });
+const issue = (over: Partial<Issue> = {}): Issue => ({
+  open: true, labels: { "auto:in-progress": 11 }, dependencies: [], hasOpenChildren: false, ...over,
+});
+const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
+  number: 9, state: "open", draft: false, head: "h1", headAt: NOW, stacked: false, labels: { "auto:pr": 12, "auto:reviewing": 13 },
+  ci: "passed", mergeable: "clean", verdicts: [], feedback: [], ...over,
+});
+const dep = (over: Partial<Dependency> = {}): Dependency => ({
+  number: 1, open: true, notPlanned: false, doneLabel: false, claimed: true, pr: "none", ...over,
+});
+const events = (...entries: JournalEntry[]) => entries.map((e) => ({ ...e, round: 1 }));
+const task = (over: Partial<Task> = {}): Task => ({
+  ref: "issue:1", project: "p", issue: issue(), claims: [claim()], journal: [], notes: {}, ...over,
+});
+/** 已有 PR、正在检查的单 */
+const checking = (prOver: Partial<PullRequest> = {}, ...entries: JournalEntry[]) =>
+  task({ pr: pr(prOver), journal: events({ type: "adopted" }, ...entries) });
+const READY = { "auto:pr": 12, "auto:ready": 20 } as const;
+const done = (prOver: Partial<PullRequest> = {}, issueOver: Partial<Issue> = {}) =>
+  task({
+    issue: issue({ labels: { "auto:done": 21 }, ...issueOver }), pr: pr({ labels: READY, ...prOver }),
+    journal: events({ type: "adopted" }, { type: "done", head: "h1" }, { type: "handed-over" }),
+  });
+
+const session = (over: Partial<Session> = {}): Session => ({
+  id: "s1", role: "writer", state: "ended", startedAt: NOW - 90 * MINUTE, lastActivityAt: NOW - 40 * MINUTE, turns: [], ...over,
+});
+const worked = (key: string, outcome?: Outcome, over: Partial<Session> = {}) =>
+  session({ turns: [{ key: `issue:1/1/${key}`, ...(outcome && { outcome }) }], ...over });
+const reviewed = (reviewer: string, outcome: Outcome, over: Partial<Session> = {}) =>
+  worked(`review/0/h1/first/${reviewer}/0`, outcome, { id: `r${reviewer}`, role: "review", reviewer, head: "h1", ...over });
+const local = (sessions: Session[] = [], workspace: Local["workspace"] = { clean: true, base: "ready" }): Local => ({ sessions, workspace });
+
+const run = (t: Task, l: Local = local(), over: Partial<Context> = {}) =>
+  decide(t, l, { machine: "me", now: NOW, settings: settings(), granted: false, paused: false, quota: {}, ...over });
+const appended = (actions: Action[]) => actions.flatMap((a) => (a.type === "append" ? [a.entry] : []));
+const stopReason = (actions: Action[]) => appended(actions).flatMap((e) => (e.type === "stop" ? [e.reason] : []))[0];
+const started = (actions: Action[]) => actions.flatMap((a) => (a.type === "start" || a.type === "send" ? [a.prompt] : []));
+const verdict = (reviewer: string, pass: boolean, recheck?: number) => ({
+  reviewer, head: "h1", pass, ...(recheck !== undefined && { recheck }),
+});
+const FAILED_A = [verdict("a", false), verdict("b", true)];
+const reworks = (n: number, cause: "review" | "ci" = "review") =>
+  Array.from({ length: n }, (_, i): JournalEntry[] => [
+    { type: "rework", cause, row: cause === "review" ? i : 0, head: `old${i}`, feedback: [] },
+    { type: "rework-end", result: "pushed" },
+  ]).flat();
+
+describe("认领", () => {
+  const queued = (over: Partial<Issue> = {}) => task({ claims: [], issue: issue({ labels: { "auto:queued": 10 }, ...over }) });
+
+  test("只认打了标签的单", () => {
+    assert.ok(claimOffer(queued(), "me"));
+    assert.equal(claimOffer(queued({ labels: {} }), "me"), undefined);
+    assert.equal(claimOffer(queued({ labels: { "auto:qa": 10 } }), "me"), undefined);
+    assert.equal(claimOffer(queued({ open: false }), "me"), undefined);
+  });
+
+  test("没有 Issue 的 PR 看 auto:pr", () => {
+    const own = (labels: PullRequest["labels"]): Task => ({ ref: "pr:9", project: "p", pr: pr({ labels }), claims: [], journal: [], notes: {} });
+    assert.ok(claimOffer(own({ "auto:pr": 10 }), "me"));
+    assert.equal(claimOffer(own({}), "me"), undefined);
+    assert.equal(claimOffer(own({ "auto:resume": 10 }), "me"), undefined);
+  });
+
+  test("同一轮编号最小的获胜，之后的轮次优先", () => {
+    const rivals = [claim({ id: 7, machine: "b" }), claim({ id: 5, machine: "a" })];
+    assert.equal(currentClaim(task({ claims: rivals }))?.machine, "a");
+    assert.equal(currentClaim(task({ claims: [...rivals, claim({ id: 9, machine: "c", round: 2 })] }))?.machine, "c");
+  });
+
+  test("转交：别的机器可以接，原机器不参加", () => {
+    const t = task({ issue: issue({ labels: { "auto:failed": 11, "auto:release": 20 } }) });
+    assert.equal(claimOffer(t, "me"), undefined);
+    assert.deepEqual(claimOffer(t, "other"), { round: 2, fresh: false, since: 20 });
+  });
+
+  test("用过的转交标签不会引发第二次转交", () => {
+    const t = task({ claims: [claim(), claim({ id: 2, machine: "b", round: 2, since: 20, fresh: false })], issue: issue({ labels: { "auto:release": 20 } }) });
+    assert.equal(claimOffer(t, "c"), undefined);
+  });
+
+  test("关闭后只有重新打的标签才算重做", () => {
+    const closed = { lastClosedAt: 30 };
+    assert.equal(claimOffer(task({ issue: issue({ ...closed, labels: { "auto:queued": 10 } }) }), "b"), undefined);
+    assert.deepEqual(claimOffer(task({ issue: issue({ ...closed, labels: { "auto:queued": 40 } }) }), "b"), { round: 2, fresh: true, since: 40 });
+  });
+
+  test("读到标签之后 Issue 才被关掉，认领了也不做", () => {
+    assert.equal(stageOf(task({ issue: issue({ open: false, lastClosedAt: 15 }) })), "ended");
+  });
+
+  test("重做不沿用上一轮的进度", () => {
+    const t = task({ claims: [claim(), claim({ id: 2, round: 2, since: 40 })], journal: events({ type: "adopted" }, { type: "stop", reason: "no_result" }) });
+    assert.equal(stageOf(t), "developing");
+  });
+});
+
+describe("依赖", () => {
+  test("前置的状态", () => {
+    assert.equal(dependencyState(dep()), "pending");
+    assert.equal(dependencyState(dep({ doneLabel: true, pr: "open" })), "ready");
+    assert.equal(dependencyState(dep({ open: false, pr: "merged" })), "landed");
+    assert.equal(dependencyState(dep({ open: false, claimed: false })), "landed");
+    assert.equal(dependencyState(dep({ open: false, claimed: true })), "void");
+    assert.equal(dependencyState(dep({ doneLabel: true, pr: "closed" })), "void");
+    assert.equal(dependencyState(dep({ open: false, claimed: false, notPlanned: true })), "void");
+  });
+
+  test("全部做完才能认领；写错、还有子单时不认领", () => {
+    const with_ = (over: Partial<Issue>) => claimOffer(task({ claims: [], issue: issue({ labels: { "auto:queued": 10 }, ...over }) }), "me");
+    const ready = dep({ doneLabel: true, pr: "open" });
+    assert.ok(with_({ dependencies: [ready, ready] }));
+    assert.equal(with_({ dependencies: [ready, dep()] }), undefined);
+    assert.equal(with_({ dependencies: "unreadable" }), undefined);
+    assert.equal(with_({ hasOpenChildren: true }), undefined);
+  });
+
+  test("排队时依赖写错或前置作废要留言，而且只留一次", () => {
+    const t = task({ claims: [], issue: issue({ labels: { "auto:queued": 10 }, dependencies: [dep({ pr: "closed" })] }) });
+    assert.deepEqual(run(t), [{ type: "note", target: "issue", key: "waiting", value: "void:1" }]);
+    assert.deepEqual(run({ ...t, notes: { waiting: "void:1" } }), []);
+  });
+
+  test("开工后前置作废就停下；继续之后不为同一个再停", () => {
+    const dependencies = [dep({ pr: "closed" })];
+    const t = task({ issue: issue({ dependencies }) });
+    assert.equal(stopReason(run(t)), "dependency_void");
+    const journal = events({ type: "stop", reason: "dependency_void", voided: [1] }, { type: "continue", labelAt: 50 });
+    assert.deepEqual(started(run({ ...t, journal })), ["dev"]);
+  });
+
+  test("前置冲突：先让会话合，合不了就停", () => {
+    const conflict = { clean: true, base: "conflict" } as const;
+    assert.deepEqual(started(run(task(), local([], conflict))), ["base"]);
+    assert.equal(stopReason(run(task(), local([worked("base/0/0", { kind: "finished" })], conflict))), "dependency_conflict");
+  });
+
+  test("已完成的单：前置都进主干就改目标，没进就写明先合并谁", () => {
+    const stacked = (dependencies: Dependency[]) => done({ stacked: true }, { dependencies });
+    assert.deepEqual(run(stacked([dep({ open: false, pr: "merged" })])), [{ type: "retarget" }]);
+    // 之前写过先合并谁，改目标时一并更新，免得误导人
+    assert.deepEqual(run({ ...stacked([dep({ open: false, pr: "merged" })]), notes: { "merge-order": "1" } }), [
+      { type: "note", target: "pr", key: "merge-order", value: "landed" },
+      { type: "retarget" },
+    ]);
+    assert.deepEqual(run(stacked([dep({ doneLabel: true, pr: "open" }), dep({ number: 2, open: false, pr: "merged" })])), [
+      { type: "note", target: "pr", key: "merge-order", value: "1" },
+    ]);
+  });
+});
+
+describe("名额", () => {
+  const limits: Limits = { total: 2, perProject: {} };
+  const queued = (n: number, over: Partial<Task> = {}) => task({ ref: `issue:${n}`, claims: [], issue: issue({ labels: { "auto:queued": n } }), ...over });
+  const claims = (tasks: Task[], l = limits) => plan(tasks, "me", l).claims.map((c) => c.ref);
+
+  test("先到先得，不超过上限", () => {
+    assert.deepEqual(claims([queued(30), queued(20), queued(10)]), ["issue:10", "issue:20"]);
+  });
+
+  test("停下的单占名额，完成的不占", () => {
+    const stopped = task({ journal: events({ type: "stop", reason: "no_result" }) });
+    assert.deepEqual(claims([stopped, queued(10), queued(20)]), ["issue:10"]);
+    assert.deepEqual(claims([done(), queued(10), queued(20)]), ["issue:10", "issue:20"]);
+  });
+
+  test("别的机器的单不占本机名额", () => {
+    assert.equal(claims([task({ claims: [claim({ machine: "b" })] }), queued(10), queued(20)]).length, 2);
+  });
+
+  test("项目上限和合计上限同时满足，某个项目满了不挡别的项目", () => {
+    const tasks = [queued(10), queued(20), queued(30, { project: "q" })];
+    assert.deepEqual(claims(tasks, { total: 2, perProject: { p: 1 } }), ["issue:10", "issue:30"]);
+    assert.deepEqual(claims(tasks, { perProject: { p: 1 } }), ["issue:10", "issue:30"]);
+  });
+
+  test("完成后要求继续的单排在新单前面", () => {
+    const again = done({ labels: { ...READY, "auto:resume": 99 } });
+    const result = plan([queued(10), again], "me", { total: 1, perProject: {} });
+    assert.deepEqual(result, { grants: ["issue:1"], claims: [] });
+  });
+
+  test("接手已完成的单不需要名额，接手没做完的需要", () => {
+    const release = { "auto:release": 50 };
+    const none: Limits = { total: 0, perProject: {} };
+    const other = { claims: [claim({ machine: "b" })] };
+    assert.equal(claims([{ ...done({}, { labels: { "auto:done": 21, ...release } }), ...other }], none).length, 1);
+    assert.equal(claims([task({ ...other, issue: issue({ labels: release }) })], none).length, 0);
+  });
+
+  test("标签刚去掉、还没记下来时先不让出名额", () => {
+    const off = checking({ labels: {} });
+    assert.equal(stageOf(off), "off");
+    assert.deepEqual(claims([off, queued(10)], { total: 1, perProject: {} }), []);
+  });
+});
+
+describe("开发", () => {
+  test("准备好分支再开工", () => {
+    assert.deepEqual(run(task(), { sessions: [] }).at(-1), { type: "prepare-base" });
+    assert.deepEqual(started(run(task())), ["dev"]);
+  });
+
+  test("有了 PR：先打 auto:pr，再记录，然后进入检查", () => {
+    const t = task({ pr: pr({ labels: {} }) });
+    const l = local([worked("dev/0/0", { kind: "finished" })]);
+    assert.deepEqual(run(t, l).at(-1), { type: "label", target: "pr", add: ["auto:pr"], remove: [] });
+    assert.deepEqual(appended(run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), l)), [{ type: "adopted" }]);
+  });
+
+  for (const [name, outcome, reason] of [
+    ["有问题要问", { kind: "question" }, "needs_answer"],
+    ["认为不用做", { kind: "declined" }, "needs_answer"],
+    ["没有 PR 也没有说明", { kind: "finished" }, "no_result"],
+  ] as const) {
+    test(`会话结束却${name}：${reason}`, () => assert.equal(stopReason(run(task(), local([worked("dev/0/0", outcome)]))), reason));
+  }
+
+  test("崩溃重试一次，再崩溃才算失败", () => {
+    const first = worked("dev/0/0");
+    assert.deepEqual(started(run(task(), local([first]))), ["dev"]);
+    assert.equal(stopReason(run(task(), local([first, worked("dev/0/1", { kind: "crashed" }, { id: "s2" })]))), "session_crashed");
+  });
+
+  test("有没推送的代码：先让原会话处理一次，还不行才停，不丢弃", () => {
+    const dirty = { clean: false, base: "ready" } as const;
+    const s = worked("dev/0/0", { kind: "finished" });
+    assert.deepEqual(started(run(task(), local([s], dirty))), ["tidy"]);
+    const tidied = { ...s, turns: [...s.turns, { key: "issue:1/1/dev/0/0", outcome: { kind: "finished" } as const }, { key: "issue:1/1/dev/0/tidy/0", outcome: { kind: "finished" } as const }] };
+    assert.equal(stopReason(run(task(), local([tidied], dirty))), "unpushed");
+  });
+
+  test("停下后重新打 auto:queued，续接原来的会话", () => {
+    const journal = events({ type: "stop", reason: "needs_answer" });
+    const l = local([worked("dev/0/0", { kind: "question" })]);
+    const t = task({ journal, issue: issue({ labels: { "auto:blocked": 20, "auto:queued": 30 } }) });
+    assert.deepEqual(appended(run(t, l)), [{ type: "continue", labelAt: 30 }]);
+    const resumed = run({ ...t, journal: [...journal, ...events({ type: "continue", labelAt: 30 })] }, l);
+    assert.deepEqual(resumed.at(-1), { type: "send", session: "s1", key: "issue:1/1/dev/1/0", prompt: "dev" });
+  });
+});
+
+describe("检查", () => {
+  test("CI 没跑完时等着，不开审核", () => assert.deepEqual(run(checking({ ci: "pending" })), []));
+
+  test("CI 一直没出现：先等，等够了停下", () => {
+    assert.deepEqual(run(checking({ ci: "none" })), []);
+    assert.equal(stopReason(run(checking({ ci: "none", headAt: NOW - 31 * MINUTE }))), "ci_missing");
+  });
+
+  test("不要求 CI 时直接审核", () => {
+    assert.deepEqual(started(run(checking({ ci: "failed" }), local(), { settings: settings({ requireCi: false }) })), ["review", "review"]);
+  });
+
+  test("审核同时进行或依次进行", () => {
+    assert.deepEqual(started(run(checking())), ["review", "review"]);
+    assert.deepEqual(started(run(checking(), local(), { settings: settings({ reviewInParallel: false }) })), ["review"]);
+  });
+
+  test("可合并状态还没算出来时不下结论", () => assert.deepEqual(run(checking({ mergeable: "unknown", verdicts: FAILED_A })), []));
+
+  test("还有审核在跑就等，全部结束才发布结论", () => {
+    const a = reviewed("a", { kind: "verdict", head: "h1", pass: true });
+    const running = reviewed("b", { kind: "malformed" }, { state: "running", lastActivityAt: NOW });
+    assert.deepEqual(run(checking(), local([a, running])), []);
+    const b = reviewed("b", { kind: "verdict", head: "h1", pass: false });
+    assert.deepEqual(run(checking(), local([a, b])), [
+      { type: "verdict", verdict: verdict("a", true) }, { type: "verdict", verdict: verdict("b", false) },
+    ]);
+  });
+
+  test("审核期间有新提交：旧审核停掉，旧结论不算", () => {
+    const old = reviewed("a", { kind: "malformed" }, { state: "running", lastActivityAt: NOW });
+    assert.deepEqual(run(checking({ head: "h2" }), local([old])), [{ type: "stop", session: "ra" }]);
+    assert.deepEqual(started(run(checking({ head: "h2", verdicts: [verdict("a", true), verdict("b", true)] }))), ["review", "review"]);
+  });
+
+  test("审核会话改了文件：结论作废，恢复工作树", () => {
+    const a = reviewed("a", { kind: "verdict", head: "h1", pass: true });
+    const dirty = { clean: false, base: "ready" } as const;
+    assert.deepEqual(run(checking(), local([a], dirty)), [{ type: "discard-reviews", sessions: ["ra"] }]);
+    // 审核期间有别的会话动过，就可能是人的代码，不能恢复
+    const human = session({ id: "h", lastActivityAt: NOW - 35 * MINUTE });
+    assert.deepEqual(started(run(checking(), local([a, human], dirty))), ["tidy"]);
+  });
+
+  test("没有结论：追问一次，再换新会话，还没有就停", () => {
+    const only = settings({ reviewers: [{ id: "a", ...agent }] });
+    const bad = reviewed("a", { kind: "malformed" });
+    const ask = `${bad.turns[0]!.key}/ask`;
+    assert.deepEqual(run(checking(), local([bad]), { settings: only }), [{ type: "send", session: "ra", key: ask, prompt: "verdict" }]);
+    const asked = { ...bad, turns: [...bad.turns, { key: ask, outcome: { kind: "malformed" } as const }] };
+    assert.deepEqual(started(run(checking(), local([asked]), { settings: only })), ["review"]);
+    const second = worked("review/0/h1/first/a/1", { kind: "crashed" }, { id: "r2", role: "review" });
+    assert.equal(stopReason(run(checking(), local([asked, second]), { settings: only })), "no_verdict");
+  });
+
+  test("全过就完成：先 PR 后 Issue 打标签，再交给人", () => {
+    const passed = { verdicts: [verdict("a", true), verdict("b", true)] };
+    assert.deepEqual(appended(run(checking(passed))), [{ type: "done", head: "h1" }]);
+    assert.deepEqual(run(checking(passed, { type: "done", head: "h1" })), [
+      { type: "label", target: "pr", add: ["auto:ready"], remove: ["auto:reviewing"] },
+      { type: "label", target: "issue", add: ["auto:done"], remove: ["auto:in-progress"] },
+      { type: "append", entry: { type: "handed-over" } },
+    ]);
+  });
+
+  test("还没打上 ready 就来了新提交，要重新检查", () => {
+    assert.equal(stageOf(checking({ head: "h2" }, { type: "done", head: "h1" })), "checking");
+  });
+});
+
+describe("草稿 PR", () => {
+  test("自己开的草稿不认领，转成正式才开始", () => {
+    const own = (draft: boolean): Task => ({ ref: "pr:9", project: "p", pr: pr({ draft, labels: { "auto:pr": 10 } }), claims: [], journal: [], notes: {} });
+    assert.equal(claimOffer(own(true), "me"), undefined);
+    assert.ok(claimOffer(own(false), "me"));
+  });
+
+  test("检查中的 PR 是草稿就等着，并留言一次", () => {
+    assert.deepEqual(run(checking({ draft: true })), [{ type: "note", target: "pr", key: "draft", value: "1" }]);
+    assert.deepEqual(run({ ...checking({ draft: true }), notes: { draft: "1" } }), []);
+  });
+});
+
+describe("返工", () => {
+  const cause = (actions: Action[]) => appended(actions).flatMap((e) => (e.type === "rework" ? [`${e.cause}:${e.row}`] : []))[0];
+
+  test("四种原因", () => {
+    assert.equal(cause(run(checking({ mergeable: "conflict" }))), "conflict:0");
+    assert.equal(cause(run(checking({ ci: "failed" }))), "ci:0");
+    assert.equal(cause(run(checking({ feedback: ["c1"] }))), "feedback:0");
+    assert.equal(cause(run(checking({ verdicts: FAILED_A }))), "review:0");
+  });
+
+  test("只有审核不过才往下走一行，其他原因用当前行", () => {
+    assert.equal(cause(run(checking({ verdicts: FAILED_A }, ...reworks(2)))), "review:2");
+    assert.equal(cause(run(checking({ ci: "failed" }, ...reworks(2)))), "ci:1");
+  });
+
+  test("返工表用完、合计到上限，都停下", () => {
+    assert.equal(stopReason(run(checking({ verdicts: FAILED_A }, ...reworks(4)))), "rework_exhausted");
+    assert.equal(cause(run(checking({ ci: "failed" }, ...reworks(4)))), "ci:3");
+    assert.equal(stopReason(run(checking({ ci: "failed" }, ...reworks(8, "ci")))), "rework_exhausted");
+  });
+
+  test("处理过的评论不再触发", () => {
+    const handled: JournalEntry[] = [{ type: "rework", cause: "ci", row: 0, head: "h0", feedback: ["c1"] }, { type: "rework-end", result: "pushed" }];
+    assert.deepEqual(started(run(checking({ feedback: ["c1"] }, ...handled))), ["review", "review"]);
+  });
+
+  const fixing = (row: number, head = "h1") => checking({ head, labels: { "auto:pr": 12, "auto:fixing": 13 } }, { type: "rework", cause: "review", row, head: "h1", feedback: [] });
+
+  test("按返工表回最近改代码的会话（包括人开的），或开新会话", () => {
+    const mine = worked("dev/0/0", { kind: "finished" }, { lastActivityAt: NOW - 80 * MINUTE });
+    const human = session({ id: "human", lastActivityAt: NOW - 50 * MINUTE });
+    assert.deepEqual(run(fixing(0), local([mine, human])).at(-1), { type: "send", session: "human", key: "issue:1/1/rework/0/1/0", prompt: "rework" });
+    const fresh = run(fixing(2), local([mine])).at(-1);
+    assert.ok(fresh?.type === "start" && fresh.agent.model === "neon");
+  });
+
+  test("原会话不在本机时开新会话", () => assert.equal(run(fixing(0)).at(-1)?.type, "start"));
+
+  test("结束后：有提交就重新检查，说明不用改就复审，都没有算失败", () => {
+    const ended = (outcome: Outcome) => local([worked("rework/0/1/0", outcome)]);
+    assert.deepEqual(appended(run(fixing(0, "h2"), ended({ kind: "finished" }))), [{ type: "rework-end", result: "pushed" }]);
+    assert.deepEqual(appended(run(fixing(0), ended({ kind: "declined" }))), [{ type: "rework-end", result: "declined" }]);
+    assert.equal(stopReason(run(fixing(0), ended({ kind: "finished" }))), "no_result");
+    assert.equal(stopReason(run(fixing(0), ended({ kind: "question" }))), "needs_answer");
+  });
+
+  test("不用改时只由没过的审核者复审；复审仍不过就等人", () => {
+    const declined: JournalEntry[] = [{ type: "rework", cause: "review", row: 0, head: "h1", feedback: [] }, { type: "rework-end", result: "declined" }];
+    const again = run(checking({ verdicts: FAILED_A }, ...declined));
+    assert.deepEqual(again.flatMap((a) => (a.type === "start" ? [`${a.prompt}:${a.reviewer}`] : [])), ["recheck:a"]);
+    assert.equal(stopReason(run(checking({ verdicts: [...FAILED_A, verdict("a", false, 0)] }, ...declined))), "disputed");
+    assert.deepEqual(appended(run(checking({ verdicts: [...FAILED_A, verdict("a", true, 0)] }, ...declined))), [{ type: "done", head: "h1" }]);
+  });
+
+  test("关掉返工：冲突等答复，CI 和审核不过算失败，评论不触发", () => {
+    const off = { settings: settings({ rework: { ...settings().rework, enabled: false } }) };
+    assert.equal(stopReason(run(checking({ mergeable: "conflict" }), local(), off)), "conflict");
+    assert.equal(stopReason(run(checking({ ci: "failed" }), local(), off)), "ci_failed");
+    assert.equal(stopReason(run(checking({ verdicts: FAILED_A }), local(), off)), "review_rejected");
+    assert.deepEqual(started(run(checking({ feedback: ["c1"] }), local(), off)), ["review", "review"]);
+    // 人要求继续，就让没过的审核者重审，不拿旧结论再判一次失败
+    const again = checking({ verdicts: FAILED_A }, { type: "stop", reason: "review_rejected" }, { type: "continue", labelAt: 30 });
+    assert.deepEqual(started(run(again, local(), off)), ["recheck"]);
+  });
+});
+
+describe("人介入", () => {
+  const stopped = (prOver: Partial<PullRequest> = {}) =>
+    task({
+      issue: issue({ labels: { "auto:failed": 20 } }), pr: pr({ labels: { "auto:pr": 12, "auto:stopped": 20 }, ...prOver }),
+      journal: events({ type: "adopted" }, ...reworks(4), { type: "stop", reason: "rework_exhausted" }),
+    });
+
+  test("只推代码或只评论不会自动继续", () => assert.deepEqual(run(stopped({ head: "h2", feedback: ["c1"] })), []));
+
+  test("打 auto:resume 后继续，返工次数从零算", () => {
+    const t = stopped({ labels: { "auto:pr": 12, "auto:stopped": 20, "auto:resume": 30 }, verdicts: FAILED_A });
+    assert.deepEqual(appended(run(t)), [{ type: "continue", labelAt: 30 }]);
+    const next = run({ ...t, journal: [...t.journal, ...events({ type: "continue", labelAt: 30 })] });
+    assert.deepEqual(next[0], { type: "label", target: "pr", add: ["auto:reviewing"], remove: ["auto:resume", "auto:stopped"] });
+    assert.deepEqual(appended(next), [{ type: "rework", cause: "review", row: 0, head: "h1", feedback: [] }]);
+  });
+
+  test("用过的 auto:resume 没来得及移除，也不会重复清零", () => {
+    const t = stopped({ labels: { "auto:pr": 12, "auto:resume": 30 } });
+    t.journal = [...events({ type: "adopted" }, { type: "continue", labelAt: 30 }, { type: "stop", reason: "no_result" })];
+    assert.deepEqual(appended(run(t)), []);
+  });
+
+  test("交给人之后，冲突、新提交、评论、CI 失败、去掉标签，都不动", () => {
+    for (const change of [{ mergeable: "conflict" }, { head: "h2" }, { feedback: ["c"] }, { ci: "failed" }, { labels: { "auto:pr": 12 } }] as const) {
+      assert.deepEqual(run(done(change as Partial<PullRequest>)), []);
+    }
+  });
+
+  test("完成后打 auto:resume：没名额就等，标签不变；有名额才继续", () => {
+    const t = done({ labels: { ...READY, "auto:resume": 99 } });
+    assert.deepEqual(run(t), []);
+    assert.deepEqual(run(t, local(), { granted: true }), [{ type: "append", entry: { type: "continue", labelAt: 99 } }]);
+  });
+
+  test("去掉 auto:pr 就停手；打回去还要 auto:resume 才继续", () => {
+    const running = worked("dev/0/0", undefined, { state: "running", lastActivityAt: NOW });
+    assert.deepEqual(run(checking({ labels: { "auto:reviewing": 13 } }), local([running])), [
+      { type: "stop", session: "s1" },
+      { type: "label", target: "pr", add: [], remove: ["auto:reviewing"] },
+      { type: "label", target: "issue", add: [], remove: ["auto:in-progress"] },
+      { type: "append", entry: { type: "off" } },
+    ]);
+    const back = (labels: PullRequest["labels"]) => task({ issue: issue({ labels: {} }), pr: pr({ labels }), journal: events({ type: "adopted" }, { type: "off" }) });
+    assert.deepEqual(run(back({ "auto:pr": 50 }), local(), { granted: true }), []);
+    assert.deepEqual(appended(run(back({ "auto:pr": 50, "auto:resume": 51 }), local(), { granted: true })), [{ type: "continue", labelAt: 51 }]);
+  });
+
+  test("有 PR 时在 Issue 上打 auto:queued：移除并提示去 PR 上打", () => {
+    const t = stopped();
+    t.issue!.labels["auto:queued"] = 40;
+    assert.deepEqual(run(t), [
+      { type: "note", target: "issue", key: "use-resume", value: "40" },
+      { type: "label", target: "issue", add: [], remove: ["auto:queued"] },
+    ]);
+  });
+
+  test("状态标签被改乱会恢复", () => {
+    const t = checking({ ci: "pending", labels: { "auto:pr": 12, "auto:stopped": 40 } });
+    t.issue!.labels = { "auto:failed": 41 };
+    assert.deepEqual(run(t), [
+      { type: "label", target: "pr", add: ["auto:reviewing"], remove: ["auto:stopped"] },
+      { type: "label", target: "issue", add: ["auto:in-progress"], remove: ["auto:failed"] },
+    ]);
+  });
+
+  test("人 30 分钟内在会话里说过话：不续接、不判失败", () => {
+    const l = (minutes: number) => local([worked("dev/0/0", { kind: "finished" }, { humanAt: NOW - minutes * MINUTE })]);
+    assert.deepEqual(run(task(), l(10)), []);
+    assert.equal(stopReason(run(task(), l(31))), "no_result");
+  });
+});
+
+describe("会话", () => {
+  test("读不到状态时什么都不启动", () => assert.deepEqual(run(task(), local([worked("dev/0/0", undefined, { state: "unknown" })])), []));
+
+  test("卡死：先停；停不掉才算失败；期间不启动新会话", () => {
+    const stuck = worked("dev/0/0", undefined, { state: "running", lastActivityAt: NOW - 61 * MINUTE });
+    assert.deepEqual(run(task(), local([stuck])), [{ type: "stop", session: "s1" }]);
+    assert.deepEqual(run(task(), local([{ ...stuck, stopRequestedAt: NOW - MINUTE }])), []);
+    assert.equal(stopReason(run(task(), local([{ ...stuck, stopRequestedAt: NOW - 6 * MINUTE }]))), "session_stuck");
+  });
+
+  test("额度用完：打标签，状态不变，不自己续跑；会话继续后移除标签", () => {
+    const held = local([worked("dev/0/0", undefined, { state: "quota" })]);
+    assert.deepEqual(run(task(), held), [{ type: "label", target: "issue", add: ["auto:quota"], remove: [] }]);
+    const t = task({ issue: issue({ labels: { "auto:in-progress": 11, "auto:quota": 12 } }) });
+    assert.deepEqual(run(t, held), []);
+    const running = local([worked("dev/0/0", undefined, { state: "running", lastActivityAt: NOW })]);
+    assert.deepEqual(run(t, running), [{ type: "label", target: "issue", add: [], remove: ["auto:quota"] }]);
+  });
+
+  test("额度没恢复时，不用同一账号开新会话", () => {
+    assert.deepEqual(started(run(task(), local(), { quota: { main: NOW + 1 } })), []);
+    assert.deepEqual(started(run(task(), local(), { quota: { other: NOW + 1 } })), ["dev"]);
+  });
+
+  test("暂停时不启动会话", () => assert.deepEqual(run(task(), local(), { paused: true }), []));
+
+  test("不归本机：只停会话，不写标签和评论", () => {
+    const running = worked("dev/0/0", undefined, { state: "running" });
+    assert.deepEqual(run(task({ claims: [claim({ machine: "b" })] }), local([running])), [{ type: "stop", session: "s1" }]);
+  });
+
+  test("等着转走时停下会话，不再派活", () => {
+    const t = task({ issue: issue({ labels: { "auto:in-progress": 11, "auto:release": 50 } }) });
+    assert.deepEqual(run(t), []);
+    assert.deepEqual(run(t, local([worked("dev/0/0", undefined, { state: "running" })])), [{ type: "stop", session: "s1" }]);
+  });
+});
+
+describe("结束", () => {
+  const running = worked("dev/0/0", undefined, { state: "running" });
+
+  test("Issue 在完成前关闭：停会话、清标签，然后归档", () => {
+    const t = task({ issue: issue({ open: false, lastClosedAt: 30 }) });
+    assert.deepEqual(run(t, local([running])), [{ type: "stop", session: "s1" }, { type: "label", target: "issue", add: [], remove: ["auto:in-progress"] }]);
+    assert.deepEqual(run({ ...t, issue: issue({ open: false, lastClosedAt: 30, labels: {} }) }), [{ type: "archive" }]);
+  });
+
+  test("有没推送的代码就不归档，提醒人", () => {
+    const t = done({ state: "merged", lastClosedAt: 60 }, { open: false, lastClosedAt: 61 });
+    assert.deepEqual(run(t, local([], { clean: false, base: "ready" })), [{ type: "note", target: "issue", key: "not-archived", value: "1" }]);
+  });
+
+  test("合并后保留 auto:done；没合并就关闭则移除", () => {
+    assert.deepEqual(run(done({ state: "merged", lastClosedAt: 60 }), { sessions: [] }), []);
+    assert.deepEqual(run(done({ state: "closed", lastClosedAt: 60 }), { sessions: [] }), [
+      { type: "label", target: "pr", add: [], remove: ["auto:ready"] },
+      { type: "label", target: "issue", add: [], remove: ["auto:done"] },
+    ]);
+  });
+
+  test("完成后只关 Issue，不影响等待合并的 PR", () => assert.equal(stageOf(done({}, { open: false, lastClosedAt: 60 })), "done"));
+});
+
+test("核心模块只引用彼此，不碰 Paseo、GitHub、GitLab", () => {
+  for (const file of ["model.ts", "journal.ts", "ownership.ts", "flow.ts", "scheduler.ts"]) {
+    const imports = [...readFileSync(`server/${file}`, "utf8").matchAll(/from "([^"]+)"/g)].map((m) => m[1]!);
+    for (const path of imports) assert.match(path, /^\.\/(model|journal|ownership|flow|scheduler)\.ts$/, `${file} 引用了 ${path}`);
+  }
+});

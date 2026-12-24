@@ -1,0 +1,26 @@
+{
+  "name": "paseo-foreman",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "node --test 'test/*.test.ts'",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.22.4",
+    "@types/node": "26.6.12",
+    "@types/react": "~19.2.0",
+    "react": "^19.1.0",
+    "react-native": "^0.81.5",
+    "typescript": "7.1.2"
+  },
+  "dependencies": {
+    "@getpaseo/client": "0.22.4",
+    "zod": "4.6.7"
+  }
+}
