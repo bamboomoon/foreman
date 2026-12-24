@@ -43,11 +43,16 @@ export function visible(cards: Card[], { repo, machine, allDone }: Filter, now: 
     .sort((a, b) => (a.column === "done" ? (b.until ?? b.since) - (a.until ?? a.since) : a.since - b.since));
 }
 
+/** 模型和思考档位，没选档位就只写模型 */
+export function agentText({ model, thinking }: { model: string; thinking?: string | undefined }): string {
+  return [split(model).model, thinking].filter(Boolean).join(" ");
+}
+
 /** 返工表概括成一句，连着一样的合在一起 */
 export function rowsText(rows: Team["rework"]["rows"]): string {
   const groups: { from: number; to: number; how: string }[] = [];
   rows.forEach((row, i) => {
-    const how = row.session === "original" ? "回原会话" : `开新会话（${split(row.agent.model).model}）`;
+    const how = row.session === "original" ? "回原会话" : `开新会话（${agentText(row.agent)}）`;
     const last = groups.at(-1);
     if (last?.how === how) last.to = i + 1;
     else groups.push({ from: i + 1, to: i + 1, how });

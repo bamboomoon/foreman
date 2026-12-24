@@ -3,7 +3,7 @@ import { SettingsAction, SettingsCard, SettingsSection, SettingsSwitch } from "@
 import { useState } from "react";
 import { teamSchema, type Team } from "../shared/settings.ts";
 import { AgentPicker } from "./agent.tsx";
-import { Button, errorsOf, Note, num, NumberField, PageTitle, SaveBar, TextField, type Commit } from "./parts.tsx";
+import { Button, errorsOf, Note, num, NumberField, PageTitle, Row, SaveBar, TextField, type Commit } from "./parts.tsx";
 import { PromptEditor } from "./prompt.tsx";
 import { ReworkRows } from "./rework.tsx";
 
@@ -63,7 +63,7 @@ export function FlowForm({ saved, commit, back, backLabel }: { saved: Team; comm
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="审核" trailing={<Button label="添加审核者" onPress={addReviewer} />}>
+      <SettingsSection title="审核">
         {reviewers.length ? (
           <SettingsCard>
             <SettingsSwitch label="同时审核" hint="关掉就一个审完再审下一个" value={draft.reviewInParallel} onValueChange={(reviewInParallel) => set({ reviewInParallel })} />
@@ -79,6 +79,7 @@ export function FlowForm({ saved, commit, back, backLabel }: { saved: Team; comm
             <SettingsAction label="不要这个审核者" actionLabel="删除" onPress={() => set({ reviewers: reviewers.filter((_, at) => at !== i) })} />
           </SettingsCard>
         ))}
+        <Row><Button label="添加审核者" onPress={addReviewer} /></Row>
       </SettingsSection>
 
       <SettingsSection title="修改">

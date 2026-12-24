@@ -6,8 +6,8 @@ import { BLANK_TEMPLATE, JOB_TEMPLATES, scheduleText } from "../shared/jobs.ts";
 import { readTeamRpc, saveTeamRpc } from "../shared/rpc.ts";
 import type { Job, Team } from "../shared/settings.ts";
 import { FlowForm } from "./flow.tsx";
+import { agentText } from "./format.ts";
 import { JobForm } from "./job.tsx";
-import { split } from "./models.ts";
 import { Button, ItemRow, Note, Row, useLoad, useTask, type Commit } from "./parts.tsx";
 
 interface Props {
@@ -85,12 +85,12 @@ function Tasks({ where, loaded, first, reload, header, footer }: Omit<Props, "re
         <SettingsCard>
           <TaskRow
             icon="GitPullRequest" name="开发流程" enabled={!team.paused} busy={task.busy}
-            hint={["Issue 打标签就开始", split(dev.model).model, reviewers.length ? `${reviewers.length} 个审核者` : "不审核", rework.enabled ? `最多返工 ${rework.rows.length} 次` : "不自动修改"].join(" · ")}
+            hint={["Issue 打标签就开始", agentText(dev), reviewers.length ? `${reviewers.length} 个审核者` : "不审核", rework.enabled ? `最多返工 ${rework.rows.length} 次` : "不自动修改"].join(" · ")}
             onToggle={() => toggle({ ...team, paused: !team.paused })} onOpen={() => setPage({ at: "flow" })}
           />
           {team.jobs.map((job) => (
             <TaskRow
-              key={job.id} icon="CalendarClock" name={job.name} enabled={job.enabled} busy={task.busy} hint={[scheduleText(job), split(job.model).model].join(" · ")}
+              key={job.id} icon="CalendarClock" name={job.name} enabled={job.enabled} busy={task.busy} hint={[scheduleText(job), agentText(job), job.issue === undefined ? "还没有记录 Issue" : `记录在 #${job.issue}`].join(" · ")}
               onToggle={() => toggle({ ...team, jobs: team.jobs.map((j) => (j.id === job.id ? { ...j, enabled: !j.enabled } : j)) })}
               onOpen={() => setPage({ at: "job", job, isNew: false })}
             />
@@ -101,6 +101,7 @@ function Tasks({ where, loaded, first, reload, header, footer }: Omit<Props, "re
           <Note>添加定时任务：</Note>
           {[...JOB_TEMPLATES, { ...BLANK_TEMPLATE }].map((t) => <Button key={t.id} label={t.id === BLANK_TEMPLATE.id ? "空白" : t.name} onPress={() => add(t)} />)}
         </Row>
+        <Note>{`每个定时任务有一张记录 Issue，写着最近几次的结果。${where.issue === undefined ? "等你在下面新建设置 Issue 时，程序会一起建好。" : "添加任务时程序自动建好，不用自己建。"}任务发现的问题会另外开 Issue。`}</Note>
         <Note>暂停和设置对全队的机器生效。暂停后不开始新的，正在跑的会话照常跑完。</Note>
       </SettingsSection>
       {footer}

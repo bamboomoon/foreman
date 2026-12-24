@@ -37,6 +37,7 @@ test("换模型时能用的档位和模式留着", () => {
 test("返工表概括成一句", () => {
   const fresh = { session: "new" as const, agent: { model: "pi/google/x" } };
   assert.equal(rowsText([{ session: "original" }, { session: "original" }, fresh]), "第 1–2 次回原会话，第 3 次开新会话（google/x）");
+  assert.equal(rowsText([{ ...fresh, agent: { ...fresh.agent, thinking: "xhigh" } }, fresh]), "第 1 次开新会话（google/x xhigh），第 2 次开新会话（google/x）");
 });
 
 test("定时任务的时间写成今天、明天、昨天或日期", () => {
