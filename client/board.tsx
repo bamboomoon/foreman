@@ -26,7 +26,7 @@ const COMMANDS: Record<Command, { label: string; confirm?: string }> = {
   close: { label: "不做了", confirm: "会关闭这张 Issue，并停掉会话。" },
   unqueue: { label: "取消排队" },
 };
-const REOPEN = { label: "重新处理", confirm: "程序重新接手这个 PR，处理新评论、冲突和新提交，返工次数从零算。想让它改什么，先在 PR 上评论。" };
+const REOPEN = { label: "重新处理", confirm: "程序重新接手这个 PR，处理新评论、冲突和新提交，次数从零算。想让它改什么，先在 PR 上评论。" };
 const buttonOf = (card: Card, command: Command) => (card.column === "done" && command === "continue" ? REOPEN : COMMANDS[command]);
 
 const LOOK: Record<Column, { icon: string; tone: "foregroundMuted" | "accent" | "statusWarning" | "statusSuccess"; empty: string; hint: string }> = {
@@ -264,10 +264,10 @@ function Writers({ card, reload }: { card: Card; reload(): void }) {
   const [open, setOpen] = useState(false);
   const label = (w: Card["writers"][number]) => [w.title, w.model].filter(Boolean).join(" · ");
   const current = card.writers.find((w) => w.current);
-  if (!open) return <Row><Note>{`返工回到：${current ? label(current) : ""}`}</Note><Button label="改选" onPress={() => setOpen(true)} /></Row>;
+  if (!open) return <Row><Note>{`接着改时回到：${current ? label(current) : ""}`}</Note><Button label="改选" onPress={() => setOpen(true)} /></Row>;
   return (
     <View style={{ gap: 6 }}>
-      <Note>返工回到哪个会话？</Note>
+      <Note>接着改时回到哪个会话？</Note>
       {card.writers.map((w) => (
         <Button
           key={w.id} label={`${w.current ? "✓ " : ""}${label(w)}`} disabled={task.busy}

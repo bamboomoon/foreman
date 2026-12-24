@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stageOf } from "../server/flow.ts";
 import type { Task } from "../server/model.ts";
+import { VARIANTS } from "./simulate.ts";
 import { core, explore, type Core } from "./world.ts";
 
 // ---- 检验模拟器本身：改坏任何一条规则，都必须被发现 ----
@@ -46,14 +47,26 @@ const MUTANTS: Record<string, Core> = {
   },
   不改标签: { ...core, decide: (task, local, ctx) => core.decide(task, local, ctx).filter((a) => a.type !== "label") },
   草稿也审核: facts((t) => t.pr && (t.pr.draft = false)),
+  不数CI和冲突: { ...core, decide: (task, local, ctx) => core.decide(task, local, { ...ctx, settings: { ...ctx.settings, fixAttempts: Infinity } }) },
+  返工表用完不停: {
+    ...core,
+    decide: (task, local, ctx) => {
+      const { rework } = ctx.settings;
+      return core.decide(task, local, { ...ctx, settings: { ...ctx.settings, rework: { ...rework, rows: [...rework.rows, ...rework.rows] } } });
+    },
+  },
+  别的原因也换会话: { ...core, decide: (task, local, ctx) => core.decide(task, { ...local, sessions: local.sessions.filter((s) => s.role !== "writer" || s.state === "running") }, ctx) },
   不理会继续: facts((t) => t.pr && delete t.pr.labels["auto:resume"]),
 };
+
+/** 次数上限很低时才容易走到 */
+const LOW_LIMITS = new Set(["不数CI和冲突", "返工表用完不停"]);
 
 for (const [name, mutant] of Object.entries(MUTANTS)) {
   test(`改坏规则必须被发现：${name}`, () => {
     for (let seed = 0; seed < 200; seed++) {
       try {
-        explore({ seed, machines: 1 + (seed % 3), steps: 400, core: mutant });
+        explore({ seed, machines: 1 + (seed % 3), steps: 400, core: mutant, ...(LOW_LIMITS.has(name) && { settings: VARIANTS.次数上限很低 }) });
       } catch (error) {
         assert.ok(error instanceof assert.AssertionError, `不是被规则查出来的：${error}`);
         return;

@@ -65,7 +65,7 @@ const CAUSES: Record<ReworkCause, (c: PromptContext) => string> = {
 export function reworkPrompt(c: PromptContext, o: { cause: ReworkCause; attempt: number }, template = DEFAULT_PROMPTS.rework): string {
   return join(
     custom(c, template, `处理 ${prOf(c)}：${CAUSES[o.cause](c)}`),
-    !c.resuming && o.attempt > 1 && `这个 ${c.words.pr} 已经返工过，仍没通过。先看完历次审核意见、回复和修复提交，再判断原来的方案是否成立，不成立可以重做。`,
+    !c.resuming && o.attempt > 1 && `这个 ${c.words.pr} 已经改过，仍没通过。先看完历次审核意见、回复和修复提交，再判断原来的方案是否成立，不成立可以重做。`,
     reworkRules(c.snapshot.branch),
   );
 }

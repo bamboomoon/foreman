@@ -26,8 +26,8 @@ export function settings(over: Partial<FlowSettings> = {}): FlowSettings {
     rework: {
       enabled: true,
       rows: [{ session: "original" }, { session: "original" }, { session: "new", agent: agent("neon") }, { session: "new", agent: agent("carbon") }],
-      max: 8,
     },
+    fixAttempts: 5,
     retries: 1,
     timeouts: { dev: 60 * MINUTE, rework: 45 * MINUTE, reviewers: { a: 60 * MINUTE, b: 30 * MINUTE } },
     ciGrace: 30 * MINUTE,
@@ -72,6 +72,10 @@ interface Truth {
   gated: Map<string, { ci: boolean; passed: Set<string> }>;
   /** 本轮继续之后，真正开始过的返工 */
   reworks: Set<string>;
+  /** 其中因为审核不过的 */
+  rejections: Set<string>;
+  /** CI 和冲突连续修了几次，中间没有审核结论，人也没评论 */
+  failedFixes: Set<string>;
   handedOver: boolean;
   voidDone: boolean;
 }
@@ -125,7 +129,7 @@ export class World {
   }
 
   private add(task: Task, dependsOn: number[]): Truth {
-    const truth: Truth = { task, dependsOn, gated: new Map(), reworks: new Set(), handedOver: false, voidDone: false };
+    const truth: Truth = { task, dependsOn, gated: new Map(), reworks: new Set(), rejections: new Set(), failedFixes: new Set(), handedOver: false, voidDone: false };
     this.truths.set(task.ref, truth);
     return truth;
   }
@@ -192,7 +196,7 @@ export class World {
       if (offer.fresh && this.owner(task) === m.id) {
         const truth = this.truths.get(ref)!;
         truth.handedOver = false;
-        truth.reworks.clear();
+        this.recount(truth);
       }
       this.note(`${m.id} 认领 ${ref} 第 ${offer.round} 轮${offer.fresh ? "" : "（接手）"}`);
       this.count(offer.fresh ? "claim" : "takeover");
@@ -262,7 +266,7 @@ export class World {
         if (e.type === "off") truth.handedOver = false;
         if (e.type === "continue") {
           truth.handedOver = false;
-          truth.reworks.clear();
+          this.recount(truth);
         }
         break;
       }
@@ -282,7 +286,7 @@ export class World {
       case "start":
         if (m.sessions.some((s) => s.ref === ref && s.turns.some((t) => t.key === a.key))) break;
         this.check(a.role !== "review" || !read.pr!.draft, `${ref} 还是草稿就开了审核`);
-        this.launch(m, truth, read, a.role, a.key);
+        this.launch(m, truth, read, a.role, a.key, true);
         m.sessions.push({
           id: `s${++this.ids}`, ref, machine: m.id, role: a.role, state: "running", driven: true,
           startedAt: this.now, lastActivityAt: this.now, turns: [{ key: a.key }],
@@ -323,9 +327,16 @@ export class World {
 
   private publish(truth: Truth, v: Verdict): void {
     truth.task.pr!.verdicts.push(v);
+    truth.failedFixes.clear();
     const gate = this.gate(truth, v.head);
     if (v.pass) gate.passed.add(v.reviewer);
     else gate.passed.delete(v.reviewer);
+  }
+
+  private recount(truth: Truth): void {
+    truth.reworks.clear();
+    truth.rejections.clear();
+    truth.failedFixes.clear();
   }
 
   private gate(truth: Truth, head: string) {
@@ -335,7 +346,7 @@ export class World {
   }
 
   /** 会话要动起来之前，查“只有一个会话改代码”等规则 */
-  private launch(m: Machine, truth: Truth, read: Task, role: Session["role"], key: string): void {
+  private launch(m: Machine, truth: Truth, read: Task, role: Session["role"], key: string, fresh = false): void {
     const { ref } = truth.task;
     const busy = m.sessions.filter((s) => s.ref === ref && s.state === "running" && s.driven);
     this.check(!busy.some((s) => s.role === "writer"), `${m.id} ${ref} 已有会话在改代码，又启动 ${key}`);
@@ -349,7 +360,16 @@ export class World {
     const rework = /\/rework\/\d+\/\d+/.exec(key)?.[0];
     if (rework && !key.includes("tidy")) {
       truth.reworks.add(rework);
-      this.check(truth.reworks.size <= this.settings.rework.max, `${ref} 返工超过上限`);
+      const { cause, feedback, head } = truth.task.journal.findLast((e) => e.type === "rework")!;
+      // 带着新评论去修，或这个提交进过审核，都重新数
+      const fixedBefore = feedback.length > 0 || truth.task.pr!.verdicts.some((v) => v.head === head);
+      if (fixedBefore || cause === "review" || cause === "feedback") truth.failedFixes.clear();
+      if (cause === "review") truth.rejections.add(rework);
+      if (cause === "ci" || cause === "conflict") truth.failedFixes.add(rework);
+      this.check(truth.rejections.size <= this.settings.rework.rows.length, `${ref} 返工超过上限`);
+      this.check(truth.failedFixes.size <= this.settings.fixAttempts, `${ref} CI 和冲突连续没修好却不停`);
+      const known = m.sessions.some((s) => s.ref === ref && s.role === "writer");
+      this.check(cause === "review" || !fresh || !known || !key.endsWith("/0"), `${ref} 不是审核不过却换了会话 ${key}`);
       const recorded = truth.task.journal.slice(truth.task.journal.findLastIndex((e) => e.type === "continue") + 1);
       const from = recorded.filter((e) => e.type === "rework").length;
       this.check(truth.reworks.size <= from, `${ref} 有返工没记录`);
@@ -526,8 +546,10 @@ export class World {
     const r = this.rand();
     this.note(`人 ${task.ref} ${r.toFixed(3)}`);
     if (r < 0.2) this.instruct(truth);
-    else if (r < 0.3 && pr) pr.feedback.push(`c${++this.ids}`);
-    else if (r < 0.32 && pr) {
+    else if (r < 0.3 && pr) {
+      pr.feedback.push(`c${++this.ids}`);
+      truth.failedFixes.clear();
+    } else if (r < 0.32 && pr) {
       pr.draft = !pr.draft;
       this.count("draft");
     } else if (r < 0.38 && pr) this.push(truth);

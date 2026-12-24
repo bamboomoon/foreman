@@ -1,4 +1,4 @@
-/** 审核每不过一次怎么改：一整块，平时收起，只看一句概括 */
+/** 审核每不过一次怎么改：“修改”卡片里的一项，平时收起，只看一句概括 */
 import { Icon, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -19,14 +19,14 @@ export function ReworkRows({ rows, onChange, agent, errors }: { rows: ReworkRow[
   const swap = (a: number, b: number) => onChange(rows.map((r, i) => (i === a ? rows[b]! : i === b ? rows[a]! : r)));
   const error = errors.get("rework.rows");
   return (
-    <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.surface1 }}>
+    <View>
       <Pressable
         accessibilityRole="button" accessibilityLabel={`${open ? "收起" : "展开"}审核不过时怎么改`} accessibilityState={{ expanded: open, disabled: wrong }} disabled={wrong} onPress={() => setUnfolded(!open)}
         style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, paddingHorizontal: 16 }}
       >
         <View style={{ flex: 1, gap: 2 }}>
           <Text style={{ color: colors.foreground, fontSize: 14 }}>审核不过时怎么改</Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{open ? "审核每不过一次用下面一行，用完还不过就算失败" : rowsText(rows)}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{open ? "第几次不过就按第几行改，用完还不过就停下。CI、冲突和评论都回原会话，不算在内" : rowsText(rows)}</Text>
         </View>
         <Icon name={open ? "ChevronUp" : "ChevronDown"} size={16} color={colors.foregroundMuted} />
       </Pressable>

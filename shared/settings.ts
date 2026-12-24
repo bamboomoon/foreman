@@ -54,6 +54,8 @@ export const teamSchema = z.object({
   requireCi: z.boolean().default(true),
   ciGraceMinutes: minutes(30),
   fixConflicts: z.boolean().default(true),
+  /** CI 失败和冲突连续几次没修好就停下 */
+  fixAttempts: z.number("要填数字").int("要填整数").positive("要大于 0").default(5),
   /** 空的就是不审核 */
   reviewers: z
     .array(agent.extend({ id: z.string().regex(/^[\w.-]+$/, "只能用字母、数字、点、横线和下划线"), prompt, timeoutMinutes: minutes(60) }))
@@ -69,7 +71,6 @@ export const teamSchema = z.object({
         { session: "new", agent: agy("gemini-4-neon", "xhigh") },
         { session: "new", agent: agy("gemini-4-carbon", "high") },
       ]),
-      max: z.number("要填数字").int("要填整数").positive("要大于 0").default(8),
       prompt,
       timeoutMinutes: minutes(60),
     })

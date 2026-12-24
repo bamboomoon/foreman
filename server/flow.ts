@@ -245,8 +245,9 @@ class Decision {
     const pushed = this.pr!.head !== rework.head;
     if (pushed && this.outcomeOf(key)?.kind !== "question") return [append({ type: "rework-end", result: "pushed" })];
 
+    // 只有审核不过才按表换人，其余都回最近改代码的会话
     const rows = this.ctx.settings.rework.rows;
-    const row = rows[Math.min(rework.row, rows.length - 1)];
+    const row = rework.cause === "review" ? rows[Math.min(this.rejections(), rows.length) - 1] : undefined;
     const agent = row?.session === "new" ? row.agent : this.ctx.settings.dev;
     const result = this.writer(key, "rework", agent, row?.session !== "new");
     if (Array.isArray(result)) return result;
@@ -349,16 +350,31 @@ class Decision {
     if (!settings.rework.enabled) {
       return [append({ type: "stop", reason: cause === "ci" ? "ci_failed" : "review_rejected" })];
     }
-    // 会话说不用改，问题却还在：再返工也是一样
+    // 会话说不用改，问题却还在：再改也是一样
     if (cause !== "feedback" && reworks.some((r) => r.cause === cause && r.head === pr.head && r.result === "declined")) {
       return [append({ type: "stop", reason: "disputed" })];
     }
-    const rejected = reworks.filter((r) => r.cause === "review").length;
-    const row = cause === "review" ? rejected : Math.max(0, rejected - 1);
-    if (reworks.length >= settings.rework.max || row >= settings.rework.rows.length) {
-      return [append({ type: "stop", reason: "rework_exhausted" })];
+    if (cause === "review" && this.rejections() >= settings.rework.rows.length) return [append({ type: "stop", reason: "rework_exhausted" })];
+    if ((cause === "ci" || cause === "conflict") && this.failedFixes(pr) >= settings.fixAttempts) return [append({ type: "stop", reason: "fix_exhausted" })];
+    return [append({ type: "rework", cause, head: pr.head, feedback: this.newFeedback(pr) })];
+  }
+
+  /** 返工次数：只算审核不过 */
+  private rejections(): number {
+    return this.p.reworks.filter((r) => r.cause === "review").length;
+  }
+
+  /** CI 和冲突连续修了几次还没好。有审核结论说明修好过，有新评论说明人看过，都重新数 */
+  private failedFixes(pr: PullRequest): number {
+    const reviewed = (head: string) => pr.verdicts.some((v) => v.head === head);
+    if (this.newFeedback(pr).length || reviewed(pr.head)) return 0;
+    let n = 0;
+    for (const r of this.p.reworks.toReversed()) {
+      if (r.cause === "review" || r.cause === "feedback") break;
+      n++;
+      if (r.feedback.length || reviewed(r.head)) break;
     }
-    return [append({ type: "rework", cause, row, head: pr.head, feedback: this.newFeedback(pr) })];
+    return n;
   }
 
   // ---- 会话 ----

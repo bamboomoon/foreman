@@ -58,7 +58,8 @@ export function FlowForm({ saved, commit, back, backLabel }: { saved: Team; comm
         <SettingsCard>
           <SettingsSwitch label="CI 必须通过" value={draft.requireCi} onValueChange={(requireCi) => set({ requireCi })} />
           {draft.requireCi ? <NumberField label="等 CI 出现（分钟）" hint="过了这么久还没有 CI 就停下" value={draft.ciGraceMinutes} onChange={(v) => set({ ciGraceMinutes: num(v) })} error={errors.get("ciGraceMinutes")} /> : null}
-          <SettingsSwitch label="自动解决冲突" hint="关掉后，有冲突就停下等人；要开着返工才有效" value={draft.fixConflicts} onValueChange={(fixConflicts) => set({ fixConflicts })} />
+          <SettingsSwitch label="自动解决冲突" hint="关掉后，有冲突就停下等人；要开着“自动修改”才有效" value={draft.fixConflicts} onValueChange={(fixConflicts) => set({ fixConflicts })} />
+          {rework.enabled ? <NumberField label="连续几次没修好就停" hint="CI 失败和冲突合在一起数；进了审核或你评论过就重新数" value={draft.fixAttempts} onChange={(v) => set({ fixAttempts: num(v) })} error={errors.get("fixAttempts")} /> : null}
         </SettingsCard>
       </SettingsSection>
 
@@ -80,20 +81,13 @@ export function FlowForm({ saved, commit, back, backLabel }: { saved: Team; comm
         ))}
       </SettingsSection>
 
-      <SettingsSection title="返工">
+      <SettingsSection title="修改">
         <SettingsCard>
-          <SettingsSwitch label="自动返工" hint="关掉后，审核不过或 CI 失败就停下" value={rework.enabled} onValueChange={(enabled) => setRework({ enabled })} />
-          {rework.enabled ? (
-            <>
-              <NumberField label="最多返工几次" hint="审核、CI、冲突和人工评论引起的都算" value={rework.max} onChange={(v) => setRework({ max: num(v) })} error={errors.get("rework.max")} />
-              <NumberField label="超时（分钟）" value={rework.timeoutMinutes} onChange={(v) => setRework({ timeoutMinutes: num(v) })} error={errors.get("rework.timeoutMinutes")} />
-              <PromptEditor step="rework" value={rework.prompt} onChange={(prompt) => set({ rework: withPrompt(rework, prompt) })} error={errors.get("rework.prompt")} />
-            </>
-          ) : null}
+          <SettingsSwitch label="自动修改" hint="关掉后，审核不过、CI 失败或有冲突就停下，也不处理人工评论" value={rework.enabled} onValueChange={(enabled) => setRework({ enabled })} />
+          {rework.enabled ? <ReworkRows rows={rework.rows} onChange={(rows) => setRework({ rows })} agent={agentOf(dev)} errors={errors} /> : null}
+          {rework.enabled ? <NumberField label="超时（分钟）" value={rework.timeoutMinutes} onChange={(v) => setRework({ timeoutMinutes: num(v) })} error={errors.get("rework.timeoutMinutes")} /> : null}
+          {rework.enabled ? <PromptEditor step="rework" value={rework.prompt} onChange={(prompt) => set({ rework: withPrompt(rework, prompt) })} error={errors.get("rework.prompt")} /> : null}
         </SettingsCard>
-        {rework.enabled ? (
-          <ReworkRows rows={rework.rows} onChange={(rows) => setRework({ rows })} agent={agentOf(dev)} errors={errors} />
-        ) : null}
       </SettingsSection>
       {bar}
     </>

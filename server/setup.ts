@@ -10,17 +10,17 @@ import type { TeamStore } from "./team.ts";
 
 const MINUTE = 60_000;
 
-export function flowSettings({ dev, reviewers, rework, requireCi, fixConflicts, reviewInParallel, retries, archive, ciGraceMinutes }: Team): FlowSettings {
+export function flowSettings({ dev, reviewers, rework, requireCi, fixConflicts, fixAttempts, reviewInParallel, retries, archive, ciGraceMinutes }: Team): FlowSettings {
   return {
     dev: agentOf(dev),
     requireCi,
     fixConflicts,
+    fixAttempts,
     reviewers: reviewers.map((r) => ({ id: r.id, ...agentOf(r) })),
     reviewInParallel,
     rework: {
       enabled: rework.enabled,
       rows: rework.rows.map((r) => (r.session === "new" ? { session: "new", agent: agentOf(r.agent) } : r)),
-      max: rework.max,
     },
     retries,
     timeouts: {

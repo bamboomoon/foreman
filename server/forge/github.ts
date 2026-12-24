@@ -383,11 +383,11 @@ const LABEL_HELP: Record<(typeof ALL_LABELS)[number], string> = {
   "auto:failed": "程序：失败，等人处理",
   "auto:done": "程序：做完了，等合并",
   "auto:reviewing": "程序：等 CI 和审核",
-  "auto:fixing": "程序：返工中",
+  "auto:fixing": "程序：正在修改",
   "auto:ready": "程序：可以合并，之后由人处理",
   "auto:stopped": "程序：停下了，原因看评论",
   "auto:pr": "人打：这个 PR 交给程序审核和返工",
-  "auto:resume": "人打：继续审核和返工，次数从零算",
+  "auto:resume": "人打：继续审核和修改，次数从零算",
   "auto:release": "人打：换一台机器做",
   "auto:quota": "程序：模型额度用完，等会话继续",
 };

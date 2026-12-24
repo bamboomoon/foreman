@@ -17,7 +17,7 @@ export const VARIANTS = {
   关掉审核: settings({ reviewers: [] }),
   审核返工都关: settings({ reviewers: [], rework: { ...base.rework, enabled: false } }),
   冲突不自动处理: settings({ fixConflicts: false }),
-  返工上限很低: settings({ rework: { ...base.rework, max: 2 } }),
+  次数上限很低: settings({ rework: { ...base.rework, rows: base.rework.rows.slice(-1) }, fixAttempts: 1 }),
 };
 
 function run(seed: number, over: Partial<Parameters<typeof explore>[0]> = {}): World {

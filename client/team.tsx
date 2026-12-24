@@ -85,7 +85,7 @@ function Tasks({ where, loaded, first, reload, header, footer }: Omit<Props, "re
         <SettingsCard>
           <TaskRow
             icon="GitPullRequest" name="开发流程" enabled={!team.paused} busy={task.busy}
-            hint={["Issue 打标签就开始", split(dev.model).model, reviewers.length ? `${reviewers.length} 个审核者` : "不审核", rework.enabled ? `最多返工 ${rework.max} 次` : "不返工"].join(" · ")}
+            hint={["Issue 打标签就开始", split(dev.model).model, reviewers.length ? `${reviewers.length} 个审核者` : "不审核", rework.enabled ? `最多返工 ${rework.rows.length} 次` : "不自动修改"].join(" · ")}
             onToggle={() => toggle({ ...team, paused: !team.paused })} onOpen={() => setPage({ at: "flow" })}
           />
           {team.jobs.map((job) => (

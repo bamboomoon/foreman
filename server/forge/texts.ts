@@ -1,7 +1,13 @@
 /** 程序写在平台上的文字。只写事实和需要人做的事，不写给会话的指令。 */
 import type { JournalEvent, ReworkCause, StopReason } from "../model.ts";
 
-export const CAUSE: Record<ReworkCause, string> = { review: "审核不过", ci: "CI 失败", conflict: "有冲突", feedback: "有人工评论" };
+const FIX: Record<Exclude<ReworkCause, "review">, string> = { ci: "修 CI", conflict: "解决冲突", feedback: "处理评论" };
+
+/** 最近这次修改叫什么：只有审核不过才叫返工，带上第几次 */
+export function fixName(reworks: { cause: ReworkCause }[], ordinal: (n: number) => string): string {
+  const { cause } = reworks.at(-1)!;
+  return cause === "review" ? `返工${ordinal(reworks.filter((r) => r.cause === "review").length)}` : FIX[cause];
+}
 
 export const STOP: Record<StopReason, { what: string; todo: string }> = {
   needs_answer: { what: "会话有问题要你决定", todo: "评论说明怎么定" },
@@ -9,9 +15,10 @@ export const STOP: Record<StopReason, { what: string; todo: string }> = {
   dependency_void: { what: "开工后，前置单作废了", todo: "改依赖或 PR 目标，或关闭这张单" },
   conflict: { what: "和目标分支有冲突，没有自动处理", todo: "自己解决冲突并推送" },
   disputed: { what: "会话认为不用改，问题却还在", todo: "判断听谁的，评论说明" },
-  rework_exhausted: { what: "返工次数用完，仍没通过", todo: "看审核意见，给出方向或接手" },
-  review_rejected: { what: "审核不通过，而返工步骤关着", todo: "自己改，或评论说明" },
-  ci_failed: { what: "CI 失败，而返工步骤关着", todo: "自己改，或重跑 CI" },
+  rework_exhausted: { what: "返工次数用完，审核仍没通过", todo: "看审核意见，给出方向或接手" },
+  fix_exhausted: { what: "CI 或冲突连续几次都没修好", todo: "看失败原因，给出方向或接手" },
+  review_rejected: { what: "审核不通过，而自动修改关着", todo: "自己改，或评论说明" },
+  ci_failed: { what: "CI 失败，而自动修改关着", todo: "自己改，或重跑 CI" },
   ci_missing: { what: "要求 CI，却一直没有出现", todo: "检查 CI 配置，或在设置里关掉 CI" },
   session_crashed: { what: "会话启动失败或中途崩溃，重试后仍不行", todo: "检查这台机器" },
   session_stuck: { what: "会话卡死，而且停不掉", todo: "在 Paseo 里手动停掉它" },
@@ -38,10 +45,10 @@ export function stopText(reason: StopReason, o: { hasPr: boolean; machine: strin
 export function journalText(events: JournalEvent[]): string {
   const lines = events.flatMap((e) => {
     switch (e.type) {
-      case "rework": return [`- 返工：${CAUSE[e.cause]}（${e.head.slice(0, 7)}）`];
+      case "rework": return [`- ${e.cause === "review" ? "返工：审核不过" : FIX[e.cause]}（${e.head.slice(0, 7)}）`];
       case "rework-end": return [e.result === "pushed" ? "  - 已推送修改" : "  - 说明无需修改"];
       case "stop": return [`- 停下：${STOP[e.reason].what}`];
-      case "continue": return ["- 人要求继续，返工次数从零算"];
+      case "continue": return ["- 人要求继续，次数从零算"];
       case "done": return [`- 全部通过（${e.head.slice(0, 7)}）`];
       case "off": return ["- 人去掉了 `auto:pr`，停手"];
       default: return [];

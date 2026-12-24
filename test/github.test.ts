@@ -93,6 +93,6 @@ describe("写给人看的话", () => {
     assert.match(noteText("merge-order", "1,2!,3"), /先合并 #1、#3 [^]*#2 已作废/);
   });
   it("进度记录是人能看懂的列表", () => {
-    assert.match(journalText([{ type: "rework", cause: "ci", row: 0, head: "1234567890", feedback: [], round: 1 }, { type: "rework-end", result: "pushed", round: 1 }]), /返工：CI 失败（1234567）\n  - 已推送修改/);
+    assert.match(journalText([{ type: "rework", cause: "ci", head: "1234567890", feedback: [], round: 1 }, { type: "rework-end", result: "pushed", round: 1 }]), /修 CI（1234567）\n  - 已推送修改/);
   });
 });

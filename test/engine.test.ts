@@ -9,7 +9,7 @@ import type { Sessions } from "../server/sessions/sessions.ts";
 const agent = { model: "a/m", account: "a" };
 const settings: FlowSettings = {
   dev: agent, requireCi: false, fixConflicts: true, reviewers: [{ id: "甲", ...agent }], reviewInParallel: true,
-  rework: { enabled: true, rows: [{ session: "original" }], max: 3 }, retries: 1, timeouts: { dev: 3_600_000, rework: 3_600_000, reviewers: {} }, ciGrace: 1, archive: true,
+  rework: { enabled: true, rows: [{ session: "original" }] }, fixAttempts: 3, retries: 1, timeouts: { dev: 3_600_000, rework: 3_600_000, reviewers: {} }, ciGrace: 1, archive: true,
 };
 
 /** 内存里的平台和会话，写操作都记在 calls 里 */

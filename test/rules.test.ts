@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { decide, stageOf, type Context } from "../server/flow.ts";
-import type {
+import type { ReworkCause,
   Action, Claim, Dependency, Issue, JournalEntry, Limits, Local, Outcome, PullRequest, Session, Task,
 } from "../server/model.ts";
 import { claimOffer, currentClaim, dependencyState } from "../server/ownership.ts";
@@ -56,9 +56,9 @@ const verdict = (reviewer: string, pass: boolean, recheck?: number) => ({
   reviewer, head: "h1", pass, ...(recheck !== undefined && { recheck }),
 });
 const FAILED_A = [verdict("a", false), verdict("b", true)];
-const reworks = (n: number, cause: "review" | "ci" = "review") =>
+const reworks = (n: number, cause: ReworkCause = "review") =>
   Array.from({ length: n }, (_, i): JournalEntry[] => [
-    { type: "rework", cause, row: cause === "review" ? i : 0, head: `old${i}`, feedback: [] },
+    { type: "rework", cause, head: `old${i}`, feedback: [] },
     { type: "rework-end", result: "pushed" },
   ]).flat();
 
@@ -341,32 +341,49 @@ describe("草稿 PR", () => {
 });
 
 describe("返工", () => {
-  const cause = (actions: Action[]) => appended(actions).flatMap((e) => (e.type === "rework" ? [`${e.cause}:${e.row}`] : []))[0];
+  const cause = (actions: Action[]) => appended(actions).flatMap((e) => (e.type === "rework" ? [e.cause] : []))[0];
 
   test("四种原因", () => {
-    assert.equal(cause(run(checking({ mergeable: "conflict" }))), "conflict:0");
-    assert.equal(cause(run(checking({ ci: "failed" }))), "ci:0");
-    assert.equal(cause(run(checking({ feedback: ["c1"] }))), "feedback:0");
-    assert.equal(cause(run(checking({ verdicts: FAILED_A }))), "review:0");
+    assert.equal(cause(run(checking({ mergeable: "conflict" }))), "conflict");
+    assert.equal(cause(run(checking({ ci: "failed" }))), "ci");
+    assert.equal(cause(run(checking({ feedback: ["c1"] }))), "feedback");
+    assert.equal(cause(run(checking({ verdicts: FAILED_A }))), "review");
   });
 
-  test("只有审核不过才往下走一行，其他原因用当前行", () => {
-    assert.equal(cause(run(checking({ verdicts: FAILED_A }, ...reworks(2)))), "review:2");
-    assert.equal(cause(run(checking({ ci: "failed" }, ...reworks(2)))), "ci:1");
-  });
-
-  test("返工表用完、合计到上限，都停下", () => {
+  test("返工表只数审核不过，用完就停；别的原因不算在内", () => {
+    assert.equal(cause(run(checking({ verdicts: FAILED_A }, ...reworks(3), ...reworks(9, "feedback")))), "review");
     assert.equal(stopReason(run(checking({ verdicts: FAILED_A }, ...reworks(4)))), "rework_exhausted");
-    assert.equal(cause(run(checking({ ci: "failed" }, ...reworks(4)))), "ci:3");
-    assert.equal(stopReason(run(checking({ ci: "failed" }, ...reworks(8, "ci")))), "rework_exhausted");
+    assert.equal(cause(run(checking({ ci: "failed" }, ...reworks(4)))), "ci");
+  });
+
+  test("CI 和冲突合起来连续 5 次没修好就停，人工评论不限次数", () => {
+    const mixed = [...reworks(3, "ci"), ...reworks(2, "conflict")];
+    assert.equal(cause(run(checking({ ci: "failed" }, ...reworks(4, "ci")))), "ci");
+    assert.equal(stopReason(run(checking({ ci: "failed" }, ...mixed))), "fix_exhausted");
+    assert.equal(stopReason(run(checking({ mergeable: "conflict" }, ...mixed))), "fix_exhausted");
+    assert.equal(cause(run(checking({ feedback: ["c1"] }, ...reworks(20, "feedback")))), "feedback");
+  });
+
+  test("进了审核或人评论过，就重新数", () => {
+    const five = reworks(5, "ci");
+    assert.equal(cause(run(checking({ ci: "failed" }, ...five, ...reworks(1)))), "ci");
+    assert.equal(cause(run(checking({ ci: "failed" }, ...five, ...reworks(1, "feedback")))), "ci");
+    // 评论和 CI 失败同时出现，一次处理
+    assert.equal(cause(run(checking({ ci: "failed", feedback: ["c1"] }, ...five))), "ci");
+    // 审核期间主干变了：这个提交审核过，说明 CI 修好过
+    assert.equal(cause(run(checking({ mergeable: "conflict", verdicts: [verdict("a", true)] }, ...five))), "conflict");
+    assert.equal(cause(run(checking({ ci: "failed", verdicts: [{ ...verdict("a", true), head: "old1" }] }, ...five))), "ci");
+    assert.equal(stopReason(run(checking({ ci: "failed", verdicts: [{ ...verdict("a", true), head: "old0" }] }, ...five))), "fix_exhausted");
   });
 
   test("处理过的评论不再触发", () => {
-    const handled: JournalEntry[] = [{ type: "rework", cause: "ci", row: 0, head: "h0", feedback: ["c1"] }, { type: "rework-end", result: "pushed" }];
+    const handled: JournalEntry[] = [{ type: "rework", cause: "ci", head: "h0", feedback: ["c1"] }, { type: "rework-end", result: "pushed" }];
     assert.deepEqual(started(run(checking({ feedback: ["c1"] }, ...handled))), ["review", "review"]);
   });
 
-  const fixing = (row: number, head = "h1") => checking({ head, labels: { "auto:pr": 12, "auto:fixing": 13 } }, { type: "rework", cause: "review", row, head: "h1", feedback: [] });
+  /** 前面审核不过 before 次，正在处理的是 cause */
+  const fixing = (before: number, head = "h1", cause: ReworkCause = "review") =>
+    checking({ head, labels: { "auto:pr": 12, "auto:fixing": 13 } }, ...reworks(before), { type: "rework", cause, head: "h1", feedback: [] });
 
   test("按返工表回最近改代码的会话（包括人开的），或开新会话", () => {
     const mine = worked("dev/0/0", { kind: "finished" }, { lastActivityAt: NOW - 80 * MINUTE });
@@ -374,6 +391,14 @@ describe("返工", () => {
     assert.deepEqual(run(fixing(0), local([mine, human])).at(-1), { type: "send", session: "human", key: "issue:1/1/rework/0/1/0", prompt: "rework" });
     const fresh = run(fixing(2), local([mine])).at(-1);
     assert.ok(fresh?.type === "start" && fresh.agent.model === "neon");
+  });
+
+  test("CI、冲突和评论不看返工表，都回最近改代码的会话", () => {
+    const mine = worked("dev/0/0", { kind: "finished" }, { lastActivityAt: NOW - 80 * MINUTE });
+    for (const cause of ["ci", "conflict", "feedback"] as const) {
+      const next = run(fixing(3, "h1", cause), local([mine])).at(-1);
+      assert.ok(next?.type === "send" && next.session === mine.id);
+    }
   });
 
   test("原会话不在本机时开新会话", () => assert.equal(run(fixing(0)).at(-1)?.type, "start"));
@@ -387,7 +412,7 @@ describe("返工", () => {
   });
 
   test("不用改时只由没过的审核者复审；复审仍不过就等人", () => {
-    const declined: JournalEntry[] = [{ type: "rework", cause: "review", row: 0, head: "h1", feedback: [] }, { type: "rework-end", result: "declined" }];
+    const declined: JournalEntry[] = [{ type: "rework", cause: "review", head: "h1", feedback: [] }, { type: "rework-end", result: "declined" }];
     const again = run(checking({ verdicts: FAILED_A }, ...declined));
     assert.deepEqual(again.flatMap((a) => (a.type === "start" ? [`${a.prompt}:${a.reviewer}`] : [])), ["recheck:a"]);
     assert.equal(stopReason(run(checking({ verdicts: [...FAILED_A, verdict("a", false, 0)] }, ...declined))), "disputed");
@@ -420,7 +445,7 @@ describe("人介入", () => {
     assert.deepEqual(appended(run(t)), [{ type: "continue", labelAt: 30 }]);
     const next = run({ ...t, journal: [...t.journal, ...events({ type: "continue", labelAt: 30 })] });
     assert.deepEqual(next[0], { type: "label", target: "pr", add: ["auto:reviewing"], remove: ["auto:resume", "auto:stopped"] });
-    assert.deepEqual(appended(next), [{ type: "rework", cause: "review", row: 0, head: "h1", feedback: [] }]);
+    assert.deepEqual(appended(next), [{ type: "rework", cause: "review", head: "h1", feedback: [] }]);
   });
 
   test("用过的 auto:resume 没来得及移除，也不会重复清零", () => {

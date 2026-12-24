@@ -47,8 +47,11 @@ describe("卡片放在哪一列", () => {
     assert.deepEqual(at(task({ pr: pr({ ci: "pending" }) }, [adopted])), ["working", "等 CI"]);
     assert.deepEqual(at(task({ pr: pr() }, [adopted])), ["working", "审核 0/2"]);
     assert.deepEqual(at(task({ pr: pr({ verdicts: [{ reviewer: "a", head: "h", pass: true }, { reviewer: "b", head: "旧的", pass: true }] }) }, [adopted])), ["working", "审核 1/2"]);
-    const rework: JournalEntry = { type: "rework", cause: "ci", row: 0, head: "h", feedback: [] };
-    assert.deepEqual(at(task({ pr: pr() }, [adopted, rework])), ["working", "返工第 1 次：CI 失败"]);
+    const rework: JournalEntry = { type: "rework", cause: "ci", head: "h", feedback: [] };
+    assert.deepEqual(at(task({ pr: pr() }, [adopted, rework])), ["working", "修 CI"]);
+    const rejected: JournalEntry = { type: "rework", cause: "review", head: "h", feedback: [] };
+    const verdicts = [{ reviewer: "a", head: "h", pass: true }, { reviewer: "b", head: "h", pass: false }];
+    assert.deepEqual(at(task({ pr: pr({ verdicts }) }, [adopted, rejected, rework, rejected])), ["working", "返工第 2 次：b 审核不过"]);
   });
   it("停下时写明原因和要做的事", () => {
     const c = card(task({}, [{ type: "stop", reason: "needs_answer" }]))!;
@@ -104,7 +107,7 @@ describe("卡片上的按钮", () => {
   it("取消排队去掉的是让它排队的那个标签", () => {
     assert.deepEqual(press(queued([]), "unqueue"), { target: "issue", add: [], remove: ["auto:queued"] });
     const done = task({ pr: pr({ labels: { "auto:pr": 1, "auto:ready": 2, "auto:resume": 900 } }) }, [adopted, { type: "done", head: "h" }, { type: "handed-over" }]);
-    assert.deepEqual(at(done), ["queued", "等名额，继续返工"]);
+    assert.deepEqual(at(done), ["queued", "等名额，继续处理"]);
     assert.deepEqual(press(done, "unqueue").remove, ["auto:resume"]);
     const { issue: _, ...alone } = task({ ref: "pr:9", claims: [], pr: pr() });
     assert.deepEqual(press(alone, "unqueue").remove, ["auto:pr"]);

@@ -2,8 +2,8 @@
 import type { Card, Command } from "../shared/board.ts";
 import { continueLabel, HUMAN_QUIET, lastWriter, reviewersLeft, stageOf, waitingToContinueSince } from "./flow.ts";
 import type { Snapshot } from "./forge/forge.ts";
-import { CAUSE, STOP } from "./forge/texts.ts";
-import { progressOf } from "./journal.ts";
+import { fixName, STOP } from "./forge/texts.ts";
+import { progressOf, type Rework } from "./journal.ts";
 import type { FlowSettings, Label, Session, Task, Time } from "./model.ts";
 import { currentClaim, currentPr, dependencyState, releaseRequestedAt, waitingFor } from "./ownership.ts";
 import type { Observed } from "./sessions/sessions.ts";
@@ -59,7 +59,7 @@ function placeOf(task: Task, settings: FlowSettings, sessions: Session[]): Place
     return { column: "queued", step, since: waiting.since };
   }
   const again = waitingToContinueSince(task);
-  if (again !== undefined) return { column: "queued", step: "等名额，继续返工", since: again };
+  if (again !== undefined) return { column: "queued", step: "等名额，继续处理", since: again };
 
   const p = progressOf(task);
   const claim = currentClaim(task);
@@ -73,7 +73,7 @@ function placeOf(task: Task, settings: FlowSettings, sessions: Session[]): Place
     case "checking":
       return { column: "working", step: checkStep(task, settings), since };
     case "fixing":
-      return { column: "working", step: `返工第 ${p.reworks.length} 次：${CAUSE[p.reworks.at(-1)!.cause]}`, since };
+      return { column: "working", step: fixStep(task, p.reworks), since };
     case "blocked":
     case "failed": {
       const { what, todo } = STOP[p.stop!];
@@ -155,4 +155,14 @@ export function labelChange(task: Task, command: Exclude<Command, "close">): { t
       return task.issue.labels["auto:queued"] === undefined ? { target: "pr", add: [], remove: ["auto:resume"] } : { target: "issue", add: [], remove: ["auto:queued"] };
     }
   }
+}
+
+/** 返工写明是谁没通过，其他的写在做什么 */
+function fixStep(task: Task, reworks: Rework[]): string {
+  const { cause, head } = reworks.at(-1)!;
+  const name = fixName(reworks, (n) => `第 ${n} 次`);
+  if (cause !== "review") return name;
+  const verdicts = new Map((task.pr?.verdicts ?? []).filter((v) => v.head === head).map((v) => [v.reviewer, v.pass]));
+  const rejected = [...verdicts].filter(([, pass]) => !pass).map(([reviewer]) => reviewer);
+  return `${name}：${[rejected.join("、"), "审核不过"].filter(Boolean).join(" ")}`;
 }

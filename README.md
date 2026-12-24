@@ -7,7 +7,7 @@ Paseo 插件。自动认领 GitHub 或 GitLab 的 Issue，完成开发、审核�
 ## 流程
 
 ```text
-排队 → 开发 → CI 和审核 ⇄ 返工 → 完成 → 人工合并
+排队 → 开发 → CI 和审核 ⇄ 修改 → 完成 → 人工合并
                   ↓
            停下，等人处理
 ```
@@ -17,6 +17,7 @@ Paseo 插件。自动认领 GitHub 或 GitLab 的 Issue，完成开发、审核�
 - 前置单全部完成后才开始后续单，新分支包含它们的全部提交。
 - 自己开的 PR 打上 `auto:pr`，也会自动审核和返工，不需要 Issue。没打标签的程序不碰。
 - PR 打上 `auto:ready` 后，程序不再改代码。只有前置都合并后，会把 PR 的目标改成主干。
+- 审核不过算一次返工，默认最多 4 次。CI 失败和冲突连续 5 次没修好会停下，人工评论不限次数。次数都能改。
 - 不想做了，关闭 Issue 或 PR 就会停下并让出名额。
 
 ## 开始用
@@ -64,7 +65,7 @@ Paseo 侧边栏的“Foreman”，一张卡片是一张单，分排队、进行�
 |---|---|---|
 | `auto:queued` | Issue | 开始做；还没有 PR 就停下时，继续 |
 | `auto:pr` | 自己开的 PR | 开始自动审核和返工；Issue 做出来的 PR 由程序打 |
-| `auto:resume` | PR | 继续审核和返工，返工次数从零算 |
+| `auto:resume` | PR | 继续审核和修改，次数从零算 |
 | `auto:release` | Issue，或没有 Issue 的 PR | 换一台机器做 |
 
 记法：**还没有 PR，标签打在 Issue 上；有了 PR，打在 PR 上。** 只有换机器例外，有 Issue 就打在 Issue 上。
@@ -120,7 +121,7 @@ Paseo 侧边栏的“Foreman”，一张卡片是一张单，分排队、进行�
 | 巡检发现，等你决定 | `auto:qa` | |
 | 开发 | `auto:in-progress` | |
 | 等 CI、审核 | `auto:in-progress` | `auto:reviewing` |
-| 返工 | `auto:in-progress` | `auto:fixing` |
+| 修改 | `auto:in-progress` | `auto:fixing` |
 | 等你答复 | `auto:blocked` | `auto:stopped` |
 | 失败 | `auto:failed` | `auto:stopped` |
 | 完成 | `auto:done` | `auto:ready` |

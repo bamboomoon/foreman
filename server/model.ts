@@ -96,6 +96,7 @@ export type ReworkCause = "review" | "ci" | "conflict" | "feedback";
 export const BLOCKED_REASONS = ["needs_answer", "dependency_conflict", "dependency_void", "conflict", "disputed"] as const;
 export const FAILED_REASONS = [
   "rework_exhausted",
+  "fix_exhausted",
   "review_rejected",
   "ci_failed",
   "ci_missing",
@@ -111,7 +112,7 @@ export type StopReason = (typeof BLOCKED_REASONS)[number] | (typeof FAILED_REASO
 export type JournalEvent = { round: number } & JournalEntry;
 export type JournalEntry =
   | { type: "adopted" }
-  | { type: "rework"; cause: ReworkCause; row: number; head: string; feedback: string[] }
+  | { type: "rework"; cause: ReworkCause; head: string; feedback: string[] }
   | { type: "rework-end"; result: "pushed" | "declined" }
   | { type: "stop"; reason: StopReason; voided?: number[] }
   | { type: "continue"; labelAt: Time }
@@ -187,7 +188,10 @@ export interface FlowSettings {
   fixConflicts: boolean;
   reviewers: (Agent & { id: string })[];
   reviewInParallel: boolean;
-  rework: { enabled: boolean; rows: ReworkRow[]; max: number };
+  /** enabled 管全部四种修改；rows 只管审核不过 */
+  rework: { enabled: boolean; rows: ReworkRow[] };
+  /** CI 失败和冲突连续几次没修好就停下 */
+  fixAttempts: number;
   /** 会话崩溃或审核没有结论时，再试几次 */
   retries: number;
   /** 多久没有新活动算卡死；reviewers 按审核者的名字 */

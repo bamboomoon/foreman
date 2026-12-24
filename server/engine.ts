@@ -3,9 +3,9 @@ import type { Board, Command } from "../shared/board.ts";
 import type { Job } from "../shared/settings.ts";
 import { decide, holdsSlot } from "./flow.ts";
 import type { Forge, Snapshot } from "./forge/forge.ts";
-import { noteText, stopText } from "./forge/texts.ts";
+import { fixName, noteText, stopText } from "./forge/texts.ts";
 import { progressOf } from "./journal.ts";
-import type { Action, FlowSettings, Local, Ref, Time } from "./model.ts";
+import type { Action, FlowSettings, Local, Ref, Task, Time } from "./model.ts";
 import { currentClaim } from "./ownership.ts";
 import { Periodic } from "./periodic.ts";
 import { basePrompt, devPrompt, reviewPrompt, reworkPrompt, tidyPrompt, verdictPrompt, type PromptContext } from "./prompts.ts";
@@ -343,7 +343,7 @@ export class Engine {
         return sessions.prepareBase(snapshot);
       case "start": {
         const { type: _type, prompt, ...launch } = action;
-        return sessions.start(snapshot, { ...launch, title: titleOf(action.key, action.reviewer), text: this.text(item, prompt, false, action) });
+        return sessions.start(snapshot, { ...launch, title: titleOf(action.key, task, action.reviewer), text: this.text(item, prompt, false, action) });
       }
       case "send": {
         const session = local.sessions.find((s) => s.id === action.session) ?? {};
@@ -421,10 +421,10 @@ function describe(action: Action): string {
 }
 
 /** key 形如 issue:7/1/review/0/<head>/first/甲/0 */
-function titleOf(key: string, reviewer?: string): string {
-  const [, , step, , n] = key.split("/");
-  if (step === "review") return `审核 · ${reviewer} · ${n!.slice(0, 7)}`;
-  if (step === "rework") return `返工 ${n}`;
+function titleOf(key: string, task: Task, reviewer?: string): string {
+  const [, , step, , head] = key.split("/");
+  if (step === "review") return `审核 · ${reviewer} · ${head!.slice(0, 7)}`;
+  if (step === "rework") return fixName(progressOf(task).reworks, (n) => ` ${n}`);
   return step === "base" ? "合并前置" : "开发";
 }
 
