@@ -48,7 +48,7 @@ export function Sidebar({ view, setView }: { view: View; setView(view: View): vo
             <Tooltip label={paused ? "恢复：继续接新单" : "暂停：不接新单，正在跑的会跑完"}>
               <ActionIcon variant="subtle" color="gray" aria-label={paused ? "恢复本机" : "暂停本机"} onClick={() => setPaused(!paused)}>{paused ? <IconPlayerPlay size={17} /> : <IconPlayerPause size={17} />}</ActionIcon>
             </Tooltip>
-            <Tooltip label="设置"><ActionIcon variant="subtle" color="gray" aria-label="设置"><IconSettings size={17} /></ActionIcon></Tooltip>
+            <Tooltip label="设置"><ActionIcon variant={view.at === "settings" ? "light" : "subtle"} color={view.at === "settings" ? "indigo" : "gray"} aria-label="设置" onClick={() => setView({ at: "settings" })}><IconSettings size={17} /></ActionIcon></Tooltip>
           </Row>
         </Row>
         <Progress size={4} value={100} color={paused ? "gray" : "indigo"} aria-label="名额用了 2 个，共 2 个" />

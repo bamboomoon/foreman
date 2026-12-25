@@ -3,6 +3,7 @@ import { ActionIcon, Badge, Button, Group as Row, NumberInput, ScrollArea, Selec
 import { notifications } from "@mantine/notifications";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
+import { Setting } from "./parts.tsx";
 
 const MODELS = ["Claude Opus", "Claude Sonnet", "Claude Haiku"];
 const LEVELS = ["低", "中", "高", "最高"];
@@ -27,12 +28,6 @@ const SAVED: Flow = {
   archive: true,
 };
 
-const Setting = ({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) => (
-  <div className="setting">
-    <div><Text size="sm" fw={600}>{label}</Text>{hint ? <Text size="xs" c="dimmed">{hint}</Text> : null}</div>
-    <div style={{ flex: "none" }}>{children}</div>
-  </div>
-);
 const AgentPicker = ({ name, value, onChange }: { name: string; value: Agent; onChange(agent: Agent): void }) => (
   <Row gap={8} wrap="nowrap">
     <Select aria-label={`${name}的模型`} w={160} size="sm" data={MODELS} value={value.model} allowDeselect={false} onChange={(model) => onChange({ ...value, model: model ?? value.model })} />
