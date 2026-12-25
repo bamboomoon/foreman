@@ -124,8 +124,11 @@ describe("卡片上的按钮", () => {
 describe("面板的显示", () => {
   const MINUTE = 60_000;
   it("时间", () => {
-    assert.deepEqual([0, 5, 60, 90, 3000].map((m) => duration(m * MINUTE)), ["不到 1 分钟", "5 分钟", "1 小时", "1 小时 30 分", "2 天"]);
+    assert.deepEqual([0, 5, 60, 90, 1439].map((m) => duration(m * MINUTE)), ["不到 1 分钟", "5 分钟", "1 小时", "1 小时 30 分", "23 小时 59 分"]);
     assert.equal(timeText({ column: "done", since: 0, until: 30 * MINUTE }, 90 * MINUTE), "用了 30 分钟，1 小时前完成");
+  });
+  it("满 1 天带上剩余小时，满 7 天只写天数", () => {
+    assert.deepEqual([24, 24.5, 27, 48, 50, 167, 168, 171].map((h) => duration(h * 60 * MINUTE)), ["1 天", "1 天", "1 天 3 小时", "2 天", "2 天 2 小时", "6 天 23 小时", "7 天", "7 天"]);
   });
   it("默认只看 7 天内完成的；按机器筛选时留着没人接的单", () => {
     const now = 30 * 24 * 60 * MINUTE;
