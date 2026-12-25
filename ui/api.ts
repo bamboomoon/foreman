@@ -1,7 +1,7 @@
 /** 界面和主进程之间：调用、读状态、操作时的忙碌和报错 */
 import { notifications } from "@mantine/notifications";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API, type Api, type DesktopState, type Reply } from "../../shared/desktop.ts";
+import { API, type Api, type DesktopState, type Reply } from "../shared/desktop.ts";
 
 declare global {
   interface Window {

@@ -28,10 +28,10 @@
 
 ```sh
 git clone https://github.com/bamboomoon/foreman.git
-cd foreman && npm ci && cd app && npm ci && npm start
+cd foreman && npm ci && npm start
 ```
 
-要装到别的电脑，在 Apple 芯片的 Mac 上进 `app` 运行 `npm run dist`，`app/release/` 里会有 macOS（Apple 芯片）和 Windows（x64，还没在真机上试过）的安装包。安装包没有正式签名，第一次打开时系统会拦：macOS 到“系统设置 → 隐私与安全性”里点“仍要打开”，Windows 点“更多信息 → 仍要运行”。
+要装到别的电脑，在 Apple 芯片的 Mac 上运行 `npm run dist`，`release/` 里会有 macOS（Apple 芯片）和 Windows（x64，还没在真机上试过）的安装包。安装包没有正式签名，第一次打开时系统会拦：macOS 到“系统设置 → 隐私与安全性”里点“仍要打开”，Windows 点“更多信息 → 仍要运行”。
 
 1. 点左下角的设置按钮，选会话开在哪个编程工具里，再点“添加项目”，选代码目录。
 2. 在项目页选模型、审核者、返工表和提示词，点“保存”。

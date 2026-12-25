@@ -21,6 +21,9 @@
   "include": [
     "server",
     "shared",
-    "test"
+    "electron",
+    "test",
+    "vite.config.ts",
+    "vite.main.config.ts"
   ]
 }

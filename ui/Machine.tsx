@@ -1,9 +1,9 @@
 /** 一个项目在这台电脑上怎么跑，以及设置 Issue */
 import { Alert, Button, Group as Row, NumberInput, Select, Switch, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
-import type { DesktopState } from "../../shared/desktop.ts";
-import { trialText } from "../../shared/format.ts";
-import type { ProjectEntry } from "../../shared/settings.ts";
+import type { DesktopState } from "../shared/desktop.ts";
+import { trialText } from "../shared/format.ts";
+import type { ProjectEntry } from "../shared/settings.ts";
 import { api, openUrl, useAction } from "./api.ts";
 import { Setting } from "./parts.tsx";
 

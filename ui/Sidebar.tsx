@@ -1,7 +1,7 @@
 import { ActionIcon, Badge, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
-import type { Card, Column } from "../../shared/board.ts";
-import type { DesktopState } from "../../shared/desktop.ts";
+import type { Card, Column } from "../shared/board.ts";
+import type { DesktopState } from "../shared/desktop.ts";
 import type { View } from "./App.tsx";
 import { api, useAction } from "./api.ts";
 import { GROUPS, shortName, TOOLS } from "./model.ts";

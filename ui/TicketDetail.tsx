@@ -1,8 +1,8 @@
 import { ActionIcon, Alert, Button, Center, Collapse, Group as Row, Menu, Modal, ScrollArea, Select, Stack, Stepper, Text, Textarea, Timeline, Title, UnstyledButton } from "@mantine/core";
 import { IconAlertTriangle, IconBrandGithub, IconCheck, IconChevronRight, IconCode, IconDots, IconExternalLink, IconFlag, IconGitMerge, IconInfoCircle, IconLoader2, IconMessageQuestion, IconPlayerPlay, IconRotateClockwise, IconX } from "@tabler/icons-react";
 import { useState } from "react";
-import { STAGES, type Card, type Command, type TicketEvent } from "../../shared/board.ts";
-import { whenText } from "../../shared/format.ts";
+import { STAGES, type Card, type Command, type TicketEvent } from "../shared/board.ts";
+import { whenText } from "../shared/format.ts";
 import { api, openSession, openUrl, useAction } from "./api.ts";
 import { ACTIONS } from "./model.ts";
 
