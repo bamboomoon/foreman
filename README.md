@@ -44,11 +44,13 @@ paseo plugin update foreman
 
 ### 试用桌面客户端
 
-客户端还在做，没有安装包。它不需要 Paseo，会话可以开在 Alma 或 Paseo 里。
+客户端还在做，先从源码运行。它不需要 Paseo，会话可以开在 Alma 或 Paseo 里。
 
 ```sh
 npm ci && cd app && npm ci && npm start
 ```
+
+要装到别的电脑，在 Apple 芯片的 Mac 上运行 `npm run dist`，`app/release/` 里会有 macOS（Apple 芯片）和 Windows（x64）的安装包。安装包没有正式签名，第一次打开时系统会拦：macOS 到“系统设置 → 隐私与安全性”里点“仍要打开”，Windows 点“更多信息 → 仍要运行”。
 
 打开后选代码目录添加项目，在项目的“本机”一栏新建或填写设置 Issue，再把运行方式改成“启用”。单子停下来问你时，在详情里写答复，点“答复并继续”，它会用你的 GitHub 账号发评论，再让单子接着走。定时任务在项目的“定时任务”一栏添加。关掉窗口后会留在菜单栏或托盘继续工作，要停就从那里退出。
 

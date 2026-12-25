@@ -22,6 +22,8 @@ let quitting = false;
 let known: Set<string> | undefined;
 
 // 每个数据目录各开各的；同一个目录只能开一个，否则会被当成两台机器
+// Windows 没有它就不显示通知，要和安装包的 appId 一样
+app.setAppUserModelId("io.github.bamboomoon.foreman");
 app.setPath("userData", join(dataDir, "electron"));
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -67,6 +69,7 @@ function show(at?: { repo: string; ref: string }): void {
   if (!window) {
     window = new BrowserWindow({
       width: 1280, height: 820, minWidth: 960, minHeight: 600,
+      autoHideMenuBar: true,
       titleBarStyle: MAC ? "hiddenInset" : "default",
       webPreferences: { contextIsolation: true, sandbox: true, preload: join(ROOT, "electron", "preload.cjs") },
     });
