@@ -17,7 +17,7 @@ const row = (role: string, parts: object[], metadata: object = {}, extra: object
 const text = (value: string) => ({ type: "text", text: value });
 const DONE = { turnEndReason: "end_turn", usage: { streamingDurationMs: 5000 } };
 
-interface FakeThread { id: string; title: string; model: string; workspaceId: string; reasoningEffort: string | null; metadata: object | null; isIncognito?: boolean; createdAt: string; updatedAt: string }
+interface FakeThread { id: string; title: string; model: string; workspaceId: string; reasoningEffort: string | null; metadata: object | null; createdAt: string; updatedAt: string }
 
 /** 照实测行为做的假 Alma：建线程时丢掉标记，WebSocket 没有答复，工作树用真的 git */
 class FakeAlma {
@@ -25,8 +25,6 @@ class FakeAlma {
   threads: FakeThread[] = [];
   rows = new Map<string, Row[]>();
   busy = new Set<string>();
-  /** 收到消息时线程是不是已经隔离 */
-  isolatedOnSend: boolean[] = [];
   refuse: string | undefined;
   deaf = false;
   private n = 0;
@@ -75,7 +73,6 @@ class FakeAlma {
     const thread = this.threads.find((t) => t.id === data["threadId"])!;
     if (type === "stop_generation") this.busy.delete(thread.id);
     else {
-      this.isolatedOnSend.push(thread.isIncognito === true && (thread.metadata as { isolated?: boolean } | null)?.isolated === true);
       this.busy.add(thread.id);
       this.rows.get(thread.id)!.push(row("user", data["userMessage"].parts, data["userMessageMetadata"]));
     }
@@ -210,9 +207,8 @@ describe("Alma 适配器", () => {
     assert.deepEqual(await tool.places(), []);
   });
 
-  it("先隔离记忆再发消息，重复启动返回原来的", async () => {
+  it("重复启动返回原来的", async () => {
     const id = await start();
-    assert.deepEqual(alma.isolatedOnSend, [true]);
     assert.equal(await start(), id);
     assert.equal(alma.threads.length, 1);
     assert.equal(alma.rows.get(id)!.length, 1);

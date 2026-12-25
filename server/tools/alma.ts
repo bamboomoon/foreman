@@ -168,8 +168,8 @@ export class AlmaTool implements Tool {
 
   private async create(place: string, id: string, title: string, model: string, agent: Agent): Promise<Thread> {
     const { id: thread } = threadSchema.parse(await this.request("POST", "/api/threads", { title, model, workspaceId: place, ...(agent.thinking && { reasoningEffort: agent.thinking }) }));
-    // 不隔离的话，Alma 会把别的对话的记忆带进来，也会从这里提取记忆。标记只有更新时才收
-    return threadSchema.parse(await this.request("PUT", `/api/threads/${thread}`, { isIncognito: true, metadata: { isolated: true, titleByUser: true, foreman: id } }));
+    // 标记建的时候不收，更新时才收
+    return threadSchema.parse(await this.request("PUT", `/api/threads/${thread}`, { metadata: { titleByUser: true, foreman: id } }));
   }
 
   async send(session: string, id: string, text: string): Promise<void> {
