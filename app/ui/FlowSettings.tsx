@@ -7,6 +7,7 @@ import { agentText } from "../../shared/format.ts";
 import { teamSchema, type AgentChoice, type ProjectEntry, type Team } from "../../shared/settings.ts";
 import { AgentPicker, Models } from "./AgentPicker.tsx";
 import { api, useAction, useLoad } from "./api.ts";
+import { JobSettings } from "./JobSettings.tsx";
 import { Machine, MODES } from "./Machine.tsx";
 import { Count, Setting } from "./parts.tsx";
 import { Prompt } from "./Prompt.tsx";
@@ -90,7 +91,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
         <Row px={32} pb={16} justify="space-between" wrap="nowrap">
           <div>
             <Row gap={10}><Title order={2} fz={22} className="text">{project.repo}</Title><Badge variant="light" color={status.color}>{status.label}</Badge></Row>
-            <Text size="sm" c="dimmed">开发流程全队共用，保存后各台机器下一轮生效。“本机”那一栏只管这台电脑。</Text>
+            <Text size="sm" c="dimmed">开发流程和定时任务全队共用，保存后各台机器下一轮生效。“本机”那一栏只管这台电脑。</Text>
           </div>
           <Row gap={8} wrap="nowrap">
             {changed ? <Button variant="subtle" color="gray" disabled={busy} onClick={() => setDraft(saved)}>放弃修改</Button>
@@ -107,6 +108,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
             {step("审核", reviewers.length ? `${reviewers.length} 个审核者` : "不审核", ["reviewers"])}
             {step("修改", rework.enabled ? `最多返工 ${rework.rows.length} 次` : "不自动修改", ["rework"])}
             {step("收尾", "由你合并")}
+            {step("定时任务", draft.jobs.length ? `${draft.jobs.filter((j) => j.enabled).length}/${draft.jobs.length} 个启用` : "没有", ["jobs"])}
             {step("本机", MODES.find((m) => m.value === project.mode)!.label)}
           </Tabs.List>
           <ScrollArea flex={1} px={32} py={12}>
@@ -172,6 +174,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                 <Setting label="归档工作树" hint="PR 合并或关闭后归档。有没推送的代码时不归档"><Switch aria-label="归档工作树" checked={draft.archive} onChange={(e) => set({ archive: e.currentTarget.checked })} /></Setting>
                 <Text size="sm" c="dimmed" pt={12}>Foreman 不会自动合并 PR。</Text>
               </Tabs.Panel>
+              <Tabs.Panel value="定时任务"><JobSettings jobs={draft.jobs} agent={dev} trunk={draft.trunk} hasIssue={project.issue !== undefined} errors={errors} onChange={(jobs) => set({ jobs })} /></Tabs.Panel>
               <Tabs.Panel value="本机"><Machine {...props} locked={changed} /></Tabs.Panel>
             </div>
           </ScrollArea>

@@ -43,6 +43,7 @@ export interface Api {
   choose(repo: string, ref: string, session: string): Promise<void>;
   runJob(repo: string, id: string): Promise<void>;
   openSession(session: string): Promise<void>;
+  openWorkspace(place: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   /** 选代码目录；取消了就是 undefined */
   pickFolder(): Promise<string | undefined>;
@@ -54,6 +55,6 @@ export interface Api {
 /** 界面能调用的，主进程只认这些名字 */
 export const API: (keyof Api)[] = [
   "state", "refresh", "saveSettings", "addProject", "setMode", "createIssue", "useIssue", "readTeam", "saveTeam", "models",
-  "command", "answer", "choose", "runJob", "openSession", "openExternal", "pickFolder", "loginItem", "setLoginItem",
+  "command", "answer", "choose", "runJob", "openSession", "openWorkspace", "openExternal", "pickFolder", "loginItem", "setLoginItem",
 ];
 export type Reply = { ok: true; value: unknown } | { ok: false; error: string };

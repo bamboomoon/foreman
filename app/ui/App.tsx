@@ -6,13 +6,14 @@ import type { Column } from "../../shared/board.ts";
 import { visible } from "../../shared/format.ts";
 import { api, useAction, useDesktop } from "./api.ts";
 import { FlowSettings } from "./FlowSettings.tsx";
+import { Jobs } from "./Jobs.tsx";
 import { idOf, statusOf, TOOLS } from "./model.ts";
 import { Settings } from "./Settings.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TicketDetail } from "./TicketDetail.tsx";
 import { TicketList } from "./TicketList.tsx";
 
-export type View = { at: "tickets"; group?: Column } | { at: "project"; repo: string } | { at: "settings" };
+export type View = { at: "tickets"; group?: Column } | { at: "project"; repo: string } | { at: "jobs" } | { at: "settings" };
 
 export function App() {
   const { state, reload } = useDesktop();
@@ -22,7 +23,7 @@ export function App() {
   const [dirty, setDirty] = useState(false);
   const { busy, run } = useAction();
   const go = (next: View) => {
-    if (dirty && !window.confirm("开发流程改了还没保存，离开会丢掉这次修改。要离开吗？")) return false;
+    if (dirty && !window.confirm("这个项目的设置改了还没保存，离开会丢掉这次修改。要离开吗？")) return false;
     setDirty(false);
     setView(next);
     return true;
@@ -61,6 +62,7 @@ export function App() {
       <Sidebar state={state} cards={cards} view={view} setView={go} />
       {view.at === "settings" ? <Settings state={state} reload={reload} openProject={(repo) => go({ at: "project", repo })} addProject={addProject} adding={busy} />
         : project ? <FlowSettings key={project.repo} project={project} state={state} reload={reload} setDirty={setDirty} />
+        : view.at === "jobs" ? <Jobs jobs={board.jobs} reload={reload} openProject={(repo) => go({ at: "project", repo })} />
         : !projects.length ? (
           <main className="page"><Center h="100%"><Stack align="center" maw={380} gap={10}>
             <Title order={2} fz={20}>先添加一个项目</Title>

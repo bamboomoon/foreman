@@ -27,7 +27,7 @@ export interface DesktopOptions {
   forge?: (repo: string, trunk: string) => Forge;
 }
 
-type Handlers = Omit<Api, "pickFolder" | "openExternal" | "openSession" | "loginItem" | "setLoginItem">;
+type Handlers = Omit<Api, "pickFolder" | "openExternal" | "openSession" | "openWorkspace" | "loginItem" | "setLoginItem">;
 
 export class Desktop implements Handlers {
   private readonly o: DesktopOptions;
@@ -190,7 +190,7 @@ export class Desktop implements Handlers {
     // 连不上时不知道哪些已经被人删了，都算还在
     const places = this.link ? await this.ownPlaces(this.link.tool).catch(() => undefined) : undefined;
     const left = this.records.data.places.filter((p) => !places || places.includes(p.id!));
-    if (left.length) throw new Error(`${left.map((p) => `${p.project} ${p.branch}`).join("、")} 的工作树还在现在的编程工具里，等它们合并或关闭、归档后再换`);
+    if (left.length) throw new Error(`${left.map((p) => `${p.project} ${p.branch}`).join("、")} 还在现在的编程工具里。等这些单合并或关闭、清理完再换；关了“归档工作树”的，要自己在工具里删`);
     await this.unlink();
     this.toolError = undefined;
   }
@@ -277,6 +277,14 @@ export class Desktop implements Handlers {
 
   async sessionLink(session: string): Promise<string> {
     return (await this.tool()).link(session);
+  }
+
+  /** 工作区里最近在用的那个会话 */
+  async workspaceLink(place: string): Promise<string> {
+    const tool = await this.tool();
+    const [latest] = (await tool.sessions(place)).sort((a, b) => b.updatedAt - a.updatedAt);
+    if (!latest) throw new Error("里面还没有会话");
+    return tool.link(latest.id);
   }
 
   command: Api["command"] = async (repo, ref, command) => {

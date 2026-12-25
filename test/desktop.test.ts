@@ -145,6 +145,14 @@ describe("客户端后台", () => {
     await d.tick();
     assert.equal(opened.at(-1), "paseo");
   });
+  it("打开工作区时跳到最近用的会话", async () => {
+    const at = (id: string, updatedAt: number) => ({ id, title: "", model: "", running: false, createdAt: 1, updatedAt, version: "1" });
+    let list = [at("旧", 1), at("新", 2)];
+    const d = host({ open: async () => ({ tool: { ...tool, sessions: async () => list }, close: async () => {} }) });
+    assert.equal(await d.workspaceLink("w"), "alma://thread/新");
+    list = [];
+    await assert.rejects(d.workspaceLink("w"), /没有会话/);
+  });
   it("会话一结束就再走一轮", async () => {
     mkdirSync(dataDir);
     writeFileSync(join(dataDir, "records.json"), JSON.stringify({ version: 1, scanned: ["o/r"], places: [{ project: "o/r", branch: "b", id: "w1", ref: "issue:1" }], sessions: {}, sent: {} }));

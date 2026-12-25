@@ -29,7 +29,7 @@ export function Settings({ state, reload, openProject, addProject, adding }: { s
       <ScrollArea flex={1}>
         <div style={{ maxWidth: 784, padding: "8px 32px 40px" }}>
           <Section title="编程工具" />
-          <Setting label="会话开在哪里" hint="一张单从头到尾用同一个工具，所以要等手上的单都收尾、工作树都归档了才能换" error={tool.error}>
+          <Setting label="会话开在哪里" hint="手上的单都合并或关闭、清理完，才能换" error={tool.error}>
             <Row gap={10}>
               <Badge variant="light" color={tool.error !== undefined ? "yellow" : tool.connected ? "teal" : "gray"}>{tool.error !== undefined ? "没连上" : tool.connected ? "已连接" : "正在连接"}</Badge>
               <Select aria-label="会话开在哪里" w={140} data={Object.entries(TOOLS).map(([value, label]) => ({ value, label }))} value={settings.tool} allowDeselect={false} disabled={off} onChange={(v) => { if (v && v !== settings.tool) save({ tool: v as DesktopSettings["tool"] }); }} />

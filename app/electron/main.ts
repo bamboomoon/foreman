@@ -87,8 +87,9 @@ function show(at?: { repo: string; ref: string }): void {
 // ---- 界面的请求 ----
 
 function serve(): void {
-  const shellApi: Pick<Api, "openSession" | "openExternal" | "pickFolder" | "loginItem" | "setLoginItem"> = {
+  const shellApi: Pick<Api, "openSession" | "openWorkspace" | "openExternal" | "pickFolder" | "loginItem" | "setLoginItem"> = {
     openSession: async (session) => shell.openExternal(await host.sessionLink(session)),
+    openWorkspace: async (place) => shell.openExternal(await host.workspaceLink(place)),
     openExternal: async (url) => {
       if (new URL(url).protocol !== "https:") throw new Error("只能打开 https 链接");
       await shell.openExternal(url);

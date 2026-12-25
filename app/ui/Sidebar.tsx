@@ -1,5 +1,5 @@
 import { ActionIcon, Badge, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
-import { IconBell, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
+import { IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
 import type { Card, Column } from "../../shared/board.ts";
 import type { DesktopState } from "../../shared/desktop.ts";
 import type { View } from "./App.tsx";
@@ -35,6 +35,12 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
         <Stack gap={2}>
           {item()}
           {(Object.keys(GROUPS) as Column[]).map(item)}
+          {board.jobs.length ? (
+            <NavLink
+              component="button" label="定时任务" leftSection={<IconCalendarClock size={17} stroke={1.7} />} py={6} variant="light" style={{ borderRadius: 7 }}
+              active={view.at === "jobs"} rightSection={<Text size="xs" c="dimmed">{board.jobs.length}</Text>} onClick={() => setView({ at: "jobs" })}
+            />
+          ) : null}
           {machine.projects.length ? <Text size="xs" c="dimmed" px={12} pt={18} pb={4}>项目</Text> : null}
           {machine.projects.map(({ repo, mode }) => (
             <NavLink
