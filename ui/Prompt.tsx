@@ -1,6 +1,6 @@
 import { Button, Code, Group as Row, Modal, ScrollArea, Text, Textarea } from "@mantine/core";
 import { useState } from "react";
-import { DEFAULT_PROMPTS, FIXED, PLACEHOLDERS, type PromptStep } from "../../shared/prompts.ts";
+import { DEFAULT_PROMPTS, FIXED, PLACEHOLDERS, type PromptStep } from "../shared/prompts.ts";
 import { Setting } from "./parts.tsx";
 
 /** 不改就存成空，以后默认的改进了也能跟上 */

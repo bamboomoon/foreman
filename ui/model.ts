@@ -1,5 +1,5 @@
-import type { Card, Column, Command } from "../../shared/board.ts";
-import { timeText } from "../../shared/format.ts";
+import type { Card, Column, Command } from "../shared/board.ts";
+import { timeText } from "../shared/format.ts";
 
 export const GROUPS: Record<Column, string> = { attention: "待你处理", working: "进行中", queued: "排队", done: "可以合并" };
 export const TOOLS = { alma: "Alma", paseo: "Paseo" };

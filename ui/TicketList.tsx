@@ -1,6 +1,6 @@
 import { Alert, Group as Row, Kbd, ScrollArea, Text, UnstyledButton } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
-import type { Card, Column } from "../../shared/board.ts";
+import type { Card, Column } from "../shared/board.ts";
 import { GROUPS, idOf, shortName, statusOf, timeOf } from "./model.ts";
 
 const MAC = navigator.platform.startsWith("Mac");

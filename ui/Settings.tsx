@@ -2,8 +2,8 @@
 import { ActionIcon, Badge, Button, Group as Row, Modal, NumberInput, ScrollArea, SegmentedControl, Select, Switch, Text, TextInput, Title, Tooltip, useMantineColorScheme } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
-import type { DesktopSettings, DesktopState } from "../../shared/desktop.ts";
-import { whenText } from "../../shared/format.ts";
+import type { DesktopSettings, DesktopState } from "../shared/desktop.ts";
+import { whenText } from "../shared/format.ts";
 import { api, useAction, useLoad } from "./api.ts";
 import { MODES } from "./Machine.tsx";
 import { TOOLS } from "./model.ts";

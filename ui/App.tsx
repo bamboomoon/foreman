@@ -2,8 +2,8 @@ import { Alert, Button, Center, Loader, Stack, Text, Title } from "@mantine/core
 import { Spotlight, spotlight } from "@mantine/spotlight";
 import { IconAlertTriangle, IconFolderPlus, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
-import type { Column } from "../../shared/board.ts";
-import { visible } from "../../shared/format.ts";
+import type { Column } from "../shared/board.ts";
+import { visible } from "../shared/format.ts";
 import { api, useAction, useDesktop } from "./api.ts";
 import { FlowSettings } from "./FlowSettings.tsx";
 import { Jobs } from "./Jobs.tsx";

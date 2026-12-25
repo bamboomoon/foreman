@@ -2,9 +2,9 @@
 import { Button, Chip, Code, Group as Row, Menu, Select, Switch, Text, Textarea, TextInput, UnstyledButton } from "@mantine/core";
 import { IconArrowLeft, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
-import { agentText } from "../../shared/format.ts";
-import { BLANK_TEMPLATE, JOB_PLACEHOLDERS, JOB_TEMPLATES, jobRules, scheduleText } from "../../shared/jobs.ts";
-import type { AgentChoice, Job } from "../../shared/settings.ts";
+import { agentText } from "../shared/format.ts";
+import { BLANK_TEMPLATE, JOB_PLACEHOLDERS, JOB_TEMPLATES, jobRules, scheduleText } from "../shared/jobs.ts";
+import type { AgentChoice, Job } from "../shared/settings.ts";
 import { AgentPicker } from "./AgentPicker.tsx";
 import { Count, Setting } from "./parts.tsx";
 

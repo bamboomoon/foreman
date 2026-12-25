@@ -9,8 +9,7 @@
       "dom.iterable"
     ],
     "types": [
-      "vite/client",
-      "node"
+      "vite/client"
     ],
     "strict": true,
     "noEmit": true,
@@ -23,9 +22,6 @@
     "jsx": "react-jsx"
   },
   "include": [
-    "ui",
-    "electron",
-    "vite.config.ts",
-    "vite.main.config.ts"
+    "."
   ]
 }

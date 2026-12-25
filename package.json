@@ -1,22 +1,88 @@
 {
   "name": "foreman",
-  "version": "0.0.0",
+  "productName": "Foreman",
+  "version": "0.1.0",
+  "description": "把 Issue 一路推进到可以合并的 PR",
+  "author": "bamboomoon",
   "private": true,
   "type": "module",
+  "main": "dist-main/main.js",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "typecheck": "tsc",
+    "start": "npm run build && electron .",
+    "build": "vite build && vite build -c vite.main.config.ts",
+    "dist": "npm run build && electron-builder --mac --win --publish never",
+    "typecheck": "tsc && tsc -p ui",
     "test": "node --test 'test/*.test.ts'",
+    "test:ui": "npm run build && node test/ui.mjs",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
-    "@types/node": "26.6.12",
-    "typescript": "7.1.2"
-  },
-  "dependencies": {
     "@getpaseo/client": "0.22.4",
+    "@mantine/core": "^9.9.2",
+    "@mantine/hooks": "^9.9.2",
+    "@mantine/notifications": "^9.9.2",
+    "@mantine/spotlight": "^9.9.2",
+    "@tabler/icons-react": "^3.62.0",
+    "@types/node": "26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "7.1.2",
+    "vite": "^8.4.6",
     "zod": "4.6.7"
+  },
+  "build": {
+    "appId": "io.github.bamboomoon.foreman",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist",
+      "dist-main",
+      "electron/preload.cjs",
+      "electron/*.png"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "identity": "-",
+      "artifactName": "Foreman-${version}-mac-${arch}.${ext}",
+      "hardenedRuntime": false
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Foreman-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    },
+    "icon": "assets/icon.png",
+    "toolsets": {
+      "nsis": "1.2.1"
+    },
+    "npmRebuild": false
   }
 }

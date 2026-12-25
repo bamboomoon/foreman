@@ -1,8 +1,8 @@
 /** 选模型、思考档位和权限模式。列表来自本机的编程工具 */
 import { Group as Row, Select } from "@mantine/core";
 import { createContext, useContext } from "react";
-import { chooseModel, split, type Provider } from "../../shared/models.ts";
-import type { AgentChoice } from "../../shared/settings.ts";
+import { chooseModel, split, type Provider } from "../shared/models.ts";
+import type { AgentChoice } from "../shared/settings.ts";
 
 export const Models = createContext<Provider[] | undefined>(undefined);
 

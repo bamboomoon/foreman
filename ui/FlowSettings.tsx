@@ -2,9 +2,9 @@
 import { ActionIcon, Alert, Badge, Button, Center, Group as Row, Loader, ScrollArea, Select, Stack, Switch, Table, Tabs, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
-import type { DesktopState, TeamState } from "../../shared/desktop.ts";
-import { agentText } from "../../shared/format.ts";
-import { teamSchema, type AgentChoice, type ProjectEntry, type Team } from "../../shared/settings.ts";
+import type { DesktopState, TeamState } from "../shared/desktop.ts";
+import { agentText } from "../shared/format.ts";
+import { teamSchema, type AgentChoice, type ProjectEntry, type Team } from "../shared/settings.ts";
 import { AgentPicker, Models } from "./AgentPicker.tsx";
 import { api, useAction, useLoad } from "./api.ts";
 import { JobSettings } from "./JobSettings.tsx";

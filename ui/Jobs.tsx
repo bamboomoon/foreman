@@ -1,8 +1,8 @@
 /** 所有项目的定时任务：上次怎么样、下次什么时候，可以立即跑一次 */
 import { Badge, Button, Group as Row, ScrollArea, Text, Title } from "@mantine/core";
-import type { JobCard } from "../../shared/board.ts";
-import { whenText } from "../../shared/format.ts";
-import { scheduleText } from "../../shared/jobs.ts";
+import type { JobCard } from "../shared/board.ts";
+import { whenText } from "../shared/format.ts";
+import { scheduleText } from "../shared/jobs.ts";
 import { api, openUrl, useAction } from "./api.ts";
 import { shortName } from "./model.ts";
 

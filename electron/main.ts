@@ -5,9 +5,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { Desktop } from "../../server/desktop.ts";
-import type { Card } from "../../shared/board.ts";
-import { API, type Api, type Reply } from "../../shared/desktop.ts";
+import { Desktop } from "../server/desktop.ts";
+import type { Card } from "../shared/board.ts";
+import { API, type Api, type Reply } from "../shared/desktop.ts";
 
 const MAC = process.platform === "darwin";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
