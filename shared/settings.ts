@@ -1,5 +1,4 @@
 /** 设置的样子和默认值，后台和设置页共用。 */
-import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 import { unknownJobPlaceholders, validTimezone } from "./jobs.ts";
 import { unknownPlaceholders } from "./prompts.ts";
@@ -113,8 +112,6 @@ export const machineSchema = z
 
 export type Machine = z.output<typeof machineSchema>;
 export type ProjectEntry = Machine["projects"][number];
-
-export const machineSettings = defineSettings({ id: "machine", scope: "host", version: 1, schema: machineSchema });
 
 /** 第一条错误，带上是哪一项 */
 export function firstError(error: z.ZodError): { path: string; message: string } {

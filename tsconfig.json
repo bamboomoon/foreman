@@ -14,17 +14,13 @@
     "types": [
       "node"
     ],
-    "jsx": "react-jsx",
     "lib": [
       "esnext"
     ]
   },
   "include": [
-    "index.server.ts",
-    "index.client.tsx",
     "server",
     "shared",
-    "client",
     "test"
   ]
 }

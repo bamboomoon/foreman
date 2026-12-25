@@ -13,7 +13,7 @@ const MARK = "<!-- foreman:settings -->";
 
 export function renderTeam(values: Team): string {
   return `${MARK}
-Foreman 的团队设置，全队的机器都读这里。请在 Paseo 的 Foreman 设置页里改，不要直接编辑；也不要关闭或删除这张 Issue。
+Foreman 的团队设置，全队的机器都读这里。请在 Foreman 的设置页里改，不要直接编辑；也不要关闭或删除这张 Issue。
 
 \`\`\`json
 ${JSON.stringify({ version: 1, ...values }, null, 2)}

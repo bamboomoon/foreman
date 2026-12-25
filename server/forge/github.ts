@@ -313,6 +313,10 @@ export class GitHub implements Forge {
     await this.rest("POST", `issues/${pr}/comments`, { body: readable("verdict", verdict, body) });
   }
 
+  async comment(number: number, body: string): Promise<void> {
+    await this.rest("POST", `issues/${number}/comments`, { body });
+  }
+
   async retarget(pr: number, branch: string): Promise<void> {
     await this.rest("PATCH", `pulls/${pr}`, { base: branch });
   }

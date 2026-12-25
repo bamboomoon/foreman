@@ -3,6 +3,7 @@ import type { Card, Command } from "../shared/board.ts";
 import { continueLabel, HUMAN_QUIET, lastWriter, reviewersLeft, stageOf, waitingToContinueSince } from "./flow.ts";
 import type { Snapshot } from "./forge/forge.ts";
 import { fixName, STOP } from "./forge/texts.ts";
+import { eventsOf, lastReport, stagesOf } from "./history.ts";
 import { progressOf, type Rework } from "./journal.ts";
 import type { FlowSettings, Label, Session, Task, Time } from "./model.ts";
 import { currentClaim, currentPr, dependencyState, releaseRequestedAt, waitingFor } from "./ownership.ts";
@@ -27,6 +28,7 @@ export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: 
   const { sessions } = observed.local;
   const info = (s: Session) => observed.view?.sessions[s.id] ?? { title: "会话", model: "" };
   const target = lastWriter(sessions);
+  const report = place.column === "attention" && mine ? lastReport(observed.local) : undefined;
   const writers = sessions.filter((s) => s.role === "writer");
   return {
     repo: project.repo,
@@ -36,6 +38,9 @@ export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: 
     url,
     ...(pr && prUrl && { pr: { number: pr.number, url: prUrl } }),
     ...place,
+    ...(report !== undefined && { report }),
+    stages: stagesOf(task, project.settings),
+    events: eventsOf(task, sessions, observed.view?.sessions ?? {}),
     hints: hintsOf(task, sessions, ctx),
     ...(intent && { plan: intent }),
     models: mine ? [...new Set(sessions.filter((s) => s.state === "running").map((s) => info(s).model).filter(Boolean))] : [],

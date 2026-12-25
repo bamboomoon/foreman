@@ -1,8 +1,0 @@
-{
-  "id": "foreman",
-  "name": "Foreman",
-  "description": "把 Issue 一路推进到可以合并的 PR",
-  "icon": "assets/icon.png",
-  "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
-  "requirements": { "paseo": ">=0.22.4" }
-}

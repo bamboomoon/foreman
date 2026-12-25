@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fillOf, raisedOf, visible, duration, timeText, trialText } from "../client/format.ts";
+import { visible, duration, timeText, trialText } from "../shared/format.ts";
 import { cardOf, commandsOf, labelChange } from "../server/board.ts";
 import { lastWriter } from "../server/flow.ts";
 import type { JournalEntry, Local, PullRequest, Session, Task } from "../server/model.ts";
@@ -112,12 +112,6 @@ describe("卡片上的按钮", () => {
     const { issue: _, ...alone } = task({ ref: "pr:9", claims: [], pr: pr() });
     assert.deepEqual(press(alone, "unqueue").remove, ["auto:pr"]);
   });
-  it("卡片用更亮的那层底色；按钮用文字颜色叠一层，颜色写法不认识时退回主题的", () => {
-    assert.equal(raisedOf({ surface0: "#ffffff", surface2: "#f4f4f5" }), "#ffffff");
-    assert.equal(raisedOf({ surface0: "#181B1A", surface2: "#272A29" }), "#272A29");
-    assert.equal(fillOf({ foreground: "#fafafa", surface2: "#272A29" }, 6), "#fafafa0f");
-    assert.equal(fillOf({ foreground: "rgb(0, 0, 0)", surface2: "#272A29" }, 10), "#272A29");
-  });
   it("试跑结果：还没读、读到了、没读成功", () => {
     const cards = [card(queued([]))!];
     assert.equal(trialText({}, [], NOW).text, "正在读…");
@@ -142,5 +136,37 @@ describe("面板的显示", () => {
     assert.equal(visible([old], none, now).length, 0);
     assert.equal(visible([old], { ...none, allDone: true }, now).length, 1);
     assert.deepEqual(visible([mine, waiting], { ...none, machine: "二号机" }, now), [waiting]);
+  });
+});
+
+describe("四道工序和过程", () => {
+  const states = (t: Task) => card(t)!.stages.map((s) => s.state).join(" ");
+  const stop = (reason: Extract<JournalEntry, { type: "stop" }>["reason"]): JournalEntry => ({ type: "stop", reason });
+  it("做到哪道工序，前面的算做完，停下时标在停的那道", () => {
+    assert.equal(states(queued([])), "todo todo todo todo");
+    assert.equal(states(task()), "now todo todo todo");
+    assert.equal(states(task({ pr: pr({ ci: "pending" }) }, [adopted])), "done now todo todo");
+    assert.equal(states(task({ pr: pr() }, [adopted])), "done done now todo");
+    assert.equal(states(task({}, [stop("needs_answer")])), "stopped todo todo todo");
+    assert.equal(states(task({ pr: pr() }, [adopted, stop("ci_missing")])), "done stopped todo todo");
+    assert.equal(states(task({ pr: pr() }, [adopted, stop("needs_answer")])), "done done stopped todo");
+    assert.equal(states(task({ pr: pr({ labels: { "auto:pr": 1, "auto:ready": 800 } }) }, [adopted, { type: "done", head: "h" }, { type: "handed-over" }])), "done done done now");
+  });
+  it("本机的会话带时间和回复，新的在前", () => {
+    const local: Local = { sessions: [
+      { id: "dev", role: "writer", state: "ended", startedAt: 300, lastActivityAt: 400, turns: [{ key: "issue:7/1/dev/0/0", outcome: { kind: "finished" }, report: "做好了" }] },
+      { id: "rev", role: "review", reviewer: "a", state: "ended", startedAt: 500, lastActivityAt: 600, turns: [{ key: "issue:7/1/review/0/h/first/a/0", outcome: { kind: "verdict", pass: false, head: "h" }, report: "有漏洞" }] },
+    ] };
+    const { events } = card(task({ pr: pr({ verdicts: [{ reviewer: "a", head: "h", pass: false }] }) }, [adopted]), local)!;
+    assert.deepEqual(events.map((e) => [e.kind, e.title, e.at, e.report, e.session]), [
+      ["reject", "a 审核不通过", 500, "有漏洞", "rev"], ["work", "开发", 300, "做好了", "dev"], ["claim", "开始处理", 200, undefined, undefined],
+    ]);
+  });
+  it("别的机器做的，从结论和进度记录补上，没有时间", () => {
+    const rejected: JournalEntry = { type: "rework", cause: "review", head: "h1", feedback: [] };
+    const verdicts = [{ reviewer: "a", head: "h1", pass: false }, { reviewer: "a", head: "h2", pass: true }];
+    const { events } = card(task({ pr: pr({ head: "h2", verdicts }) }, [adopted, rejected]))!;
+    assert.deepEqual(events.map((e) => e.kind), ["pass", "work", "reject", "claim"]);
+    assert.ok(events.slice(0, 3).every((e) => e.at === undefined));
   });
 });

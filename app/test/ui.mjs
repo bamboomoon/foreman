@@ -1,0 +1,182 @@
+/** 在真窗口里点一遍界面：npm run test:ui [截图目录]。会弹出窗口，约 20 秒 */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import electron from "electron";
+
+const PORT = 9342;
+const shots = process.argv[2];
+if (shots) mkdirSync(shots, { recursive: true });
+const data = mkdtempSync(join(tmpdir(), "foreman-ui-test-"));
+const child = spawn(electron, [fileURLToPath(new URL("fake.mjs", import.meta.url)), `--remote-debugging-port=${PORT}`], { env: { ...process.env, UI_TEST_DATA: data }, stdio: ["ignore", "pipe", "ignore"] });
+const exited = new Promise((r) => child.on("exit", r));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let output = "";
+child.stdout.on("data", (chunk) => (output += chunk));
+const calls = (name) => output.split("\n").filter((l) => l.startsWith("CALL ")).map((l) => JSON.parse(l.slice(5))).filter((c) => c[0] === name).map((c) => c.slice(1));
+
+let failed = 0;
+try {
+  let page;
+  for (let i = 0; i < 60 && !page; i++) {
+    await wait(250);
+    page = await fetch(`http://127.0.0.1:${PORT}/json`).then((r) => r.json()).then((all) => all.find((t) => t.type === "page"), () => undefined);
+  }
+  assert.ok(page, "窗口没开出来");
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r) => (socket.onopen = r));
+  let n = 0;
+  const pending = new Map();
+  const errors = [];
+  socket.onmessage = ({ data: text }) => {
+    const m = JSON.parse(text);
+    if (m.id) pending.get(m.id)(m.result);
+    else if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description);
+    else if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") errors.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
+  };
+  const send = (method, params = {}) => new Promise((r) => { pending.set(++n, r); socket.send(JSON.stringify({ id: n, method, params })); });
+  await send("Runtime.enable");
+  const ev = async (expression) => {
+    const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception.description);
+    return result.value;
+  };
+  /** 等到条件成立，最多 3 秒 */
+  const until = async (expression, what) => {
+    for (let i = 0; i < 30; i++) {
+      if (await ev(expression)) return;
+      await wait(100);
+    }
+    throw new Error(what);
+  };
+  const see = (text) => until(`document.body.innerText.includes(${JSON.stringify(text)})`, `没显示 ${text}`);
+  const click = async (name, selector = "button,[role=tab],[role=option],[role=menuitem]") => {
+    const find = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.offsetParent && (e.ariaLabel === ${JSON.stringify(name)} || e.value === ${JSON.stringify(name)} || e.innerText.trim().startsWith(${JSON.stringify(name)})))`;
+    await until(`!!${find}`, `找不到 ${name}`);
+    // 等弹出动画停下，不然会点偏
+    await wait(250);
+    const [x, y] = await ev(`(() => { const e = ${find}; e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    await wait(200);
+  };
+  const toggle = (label) => ev(`document.querySelector('[aria-label="${label}"]').click()`);
+  const fill = async (label, text) => {
+    await ev(`(() => { const e = document.querySelector('[aria-label="${label}"]'); e.focus(); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), "value").set.call(e, ${JSON.stringify(text)}); e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await wait(150);
+  };
+  const blur = async () => { await ev("document.activeElement.blur()"); await wait(250); };
+  const step = async (name, action) => {
+    try {
+      await action();
+      console.log(`通过  ${name}`);
+    } catch (error) {
+      failed++;
+      console.log(`失败  ${name}：${error.message}`);
+    }
+    if (shots) writeFileSync(join(shots, `${name}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+  };
+
+  await step("待处理的单子写明要决定什么", () => see("先减：贵 3 元"));
+  await step("答复并继续", async () => {
+    await fill("你的答复", "先减后折");
+    await click("答复并继续");
+    await see("等名额，继续处理");
+    assert.deepEqual(calls("answer"), [["o/web", "issue:1", "先减后折"]]);
+  });
+  await step("打开正在跑的会话", async () => {
+    await click("登录提示");
+    await click("打开会话");
+    assert.deepEqual(calls("openSession"), [["s2"]]);
+  });
+  await step("操作先确认，失败时写原因", async () => {
+    await click("更多操作");
+    await click("换一台机器做", "[role=menuitem]");
+    await click("换一台机器做", "[role=dialog] button");
+    await see("这张单刚刚变了");
+    assert.deepEqual(calls("command"), [["o/web", "issue:2", "release"]]);
+  });
+  await step("改选会话", async () => {
+    await click("开发（sonnet）", "input");
+    await click("返工（opus）", "[role=option]");
+    assert.deepEqual(calls("choose"), [["o/web", "issue:2", "w2"]]);
+  });
+  await step("可以合并时先提醒依赖", async () => {
+    await click("占位图");
+    await click("查看 PR");
+    assert.deepEqual(calls("openExternal"), [["https://github.com/o/web/pull/14"]]);
+  });
+  await step("定时任务", async () => {
+    await click("定时任务", "nav button");
+    await see("正在跑");
+    await click("立即跑一次每日 QA");
+    await click("打开会话");
+    assert.deepEqual([calls("runJob"), calls("openWorkspace")], [[["o/web", "qa"]], [["p1"]]]);
+  });
+  await step("本机没有的模型标出来", async () => {
+    await click("web", "nav button");
+    await click("审核", "[role=tab]");
+    await until(`[...document.querySelectorAll("input")].some((i) => i.value === "x（本机没有）")`, "没标出来");
+  });
+  await step("改模型并保存", async () => {
+    await click("开发", "[role=tab]");
+    await click("开发的模型", "input");
+    await click("Sonnet", "[role=option]");
+    await click("保存");
+    await see("已保存");
+    assert.deepEqual(calls("saveTeam").at(-1)[2].dev, { model: "claude/sonnet", timeoutMinutes: 60 });
+  });
+  await step("填错不能保存", async () => {
+    await fill("超时", "");
+    await see("要填数字");
+    assert.ok(await ev(`[...document.querySelectorAll("button")].find((b) => b.innerText === "保存").disabled`));
+    await click("放弃修改");
+  });
+  await step("添加和修改定时任务", async () => {
+    await click("定时任务", "[role=tab]");
+    await click("添加任务");
+    await click("空白任务", "[role=menuitem]");
+    await fill("任务名字", "");
+    await see("要填名字");
+    await fill("任务名字", "清理");
+    await fill("几点", "04:30");
+    await ev(`[...document.querySelectorAll("input[type=checkbox]")].find((i) => i.value === "0").click()`);
+    await click("保存");
+    await until(`document.body.innerText.includes("记录在") || document.body.innerText.includes("全部任务")`, "页面没回来");
+    const [, added] = calls("saveTeam").at(-1)[2].jobs;
+    assert.deepEqual([added.id, added.name, added.time, added.days, added.model, added.enabled], ["job", "清理", "04:30", [1, 2, 3, 4, 5, 6], "claude/sonnet", false]);
+  });
+  await step("别人先改了就不覆盖", async () => {
+    await click("暂停流程");
+    await click("恢复流程");
+    await see("别人刚改过这份设置");
+  });
+  await step("本机设置改了就存", async () => {
+    await click("设置", "nav button");
+    await fill("机器名", "二号机");
+    await blur();
+    await fill("同时最多做几张单", "4");
+    await blur();
+    await toggle("有单子等我处理时通知");
+    await wait(250);
+    await click("暂停本机");
+    await see("本机已暂停");
+    const { machine: { name, total, paused }, notify } = calls("saveSettings").at(-1)[0];
+    assert.deepEqual([name, total, paused, notify], ["二号机", 4, true, false]);
+  });
+  await step("深色", async () => {
+    await ev(`[...document.querySelectorAll("input[type=radio]")].find((r) => r.value === "dark").click()`);
+    await click("定时任务", "nav button");
+  });
+  await step("控制台没有报错", async () => assert.deepEqual(errors, []));
+  socket.close();
+} finally {
+  child.kill();
+  await Promise.race([exited, wait(3000)]);
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  await exited;
+  rmSync(data, { recursive: true, force: true });
+}
+process.exitCode = failed ? 1 : 0;

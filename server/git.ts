@@ -1,3 +1,4 @@
+import { existsSync, realpathSync } from "node:fs";
 import { run } from "./run.ts";
 
 /** 对一个本地仓库或工作树的 git 操作。不碰别的工作树，也不丢弃任何内容。 */
@@ -25,6 +26,28 @@ export class Git {
 
   async head(): Promise<string> {
     return (await this.git(["rev-parse", "HEAD"])).stdout;
+  }
+
+  /** 现在检出的分支；没有检出分支就是 undefined */
+  async branch(): Promise<string | undefined> {
+    return (await this.git(["branch", "--show-current"])).stdout || undefined;
+  }
+
+  /** 备好一个还没检出的本地分支。from 是起点，不给就用远端的同名分支。已有的只往前走，有自己的提交就不动。 */
+  async ensureBranch(branch: string, from = `origin/${branch}`): Promise<void> {
+    const { code, stdout } = await this.git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], [1]);
+    if (code !== 0) await this.git(["branch", "--no-track", branch, from]);
+    else if (await this.contains(from, stdout)) await this.git(["branch", "--force", "--no-track", branch, from]);
+  }
+
+  /** 是不是同一个仓库的工作树 */
+  async sharesRepo(other: Git): Promise<boolean> {
+    const [a, b] = await Promise.all([this, other].map(async (git) => {
+      if (!existsSync(git.dir)) return "";
+      const { stdout } = await git.git(["rev-parse", "--path-format=absolute", "--git-common-dir"], [128]);
+      return stdout && realpathSync(stdout);
+    }));
+    return a !== "" && a === b;
   }
 
   /** 远端分支的最新提交；没有这个分支就是 undefined */

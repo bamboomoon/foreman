@@ -1,12 +1,13 @@
-import type { PaseoApi } from "@getpaseo/client";
 import type { AgentChoice, Machine, ProjectEntry, Team } from "../shared/settings.ts";
 import type { Project, Setup } from "./engine.ts";
 import type { Forge } from "./forge/forge.ts";
 import { GitHub } from "./forge/github.ts";
 import type { Agent, FlowSettings } from "./model.ts";
-import { PaseoSessions } from "./sessions/paseo.ts";
+import type { Records } from "./records.ts";
+import { LocalSessions } from "./sessions/local.ts";
 import type { Sessions } from "./sessions/sessions.ts";
 import type { TeamStore } from "./team.ts";
+import type { Tool } from "./tools/tool.ts";
 
 const MINUTE = 60_000;
 
@@ -47,7 +48,7 @@ export interface LoaderOptions {
   sessions: (project: { repo: string; trunk: string; dir: string }) => Sessions;
 }
 
-export const paseoSessions = (paseo: PaseoApi): LoaderOptions["sessions"] => (project) => new PaseoSessions(paseo, project);
+export const sessionsOn = (tool: Tool, records: Records): LoaderOptions["sessions"] => (project) => new LocalSessions(tool, records, project);
 
 /** 每轮开始时把本机设置和团队设置合成引擎要的样子 */
 export class Loader {
@@ -126,6 +127,11 @@ export class Loader {
   private report(repo: string, message: string): void {
     if (this.problems.get(repo) !== message) this.o.log(`${repo} ${message}`);
     this.problems.set(repo, message);
+  }
+
+  /** 换了编程工具，会话要重新接 */
+  forget(): void {
+    this.parts.clear();
   }
 
   connect(repo: string, trunk = "main"): Forge {

@@ -42,6 +42,8 @@ export interface Forge {
   /** 同一个 key 只有一条评论，原地更新 */
   note(number: number, key: string, value: string, body: string, options?: { forSessions?: boolean }): Promise<void>;
   verdict(pr: number, verdict: Verdict, body: string): Promise<void>;
+  /** 用本机登录的账号发一条普通评论，和人自己写的一样 */
+  comment(number: number, body: string): Promise<void>;
   retarget(pr: number, branch: string): Promise<void>;
   closeIssue(number: number): Promise<void>;
   issueBody(number: number): Promise<string>;

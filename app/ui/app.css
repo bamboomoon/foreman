@@ -1,0 +1,41 @@
+/* 不用 light-dark()：打包时会被改写成依赖 color-scheme 的写法，在这里不生效 */
+:root {
+  --side: #eceff4; --list: #f7f8fa; --page: #ffffff; --line: #e1e4ea; --muted: #5b6472;
+  --hover: #eceff5; --active: #e0e6fb;
+  --ask: #fff6dd; --ask-line: #f0d999; --warn: #7a4f00;
+}
+:root[data-mantine-color-scheme="dark"] {
+  --side: #131416; --list: #191a1d; --page: #202124; --line: #303238; --muted: #a3a9b4;
+  --hover: #24262b; --active: #2a3150;
+  --ask: #33290f; --ask-line: #57471b; --warn: #ffd166;
+}
+html, body, #root { height: 100%; overflow: hidden; }
+:root[data-mantine-color-scheme] { --mantine-color-dimmed: var(--muted); --mantine-color-body: var(--page); }
+body { user-select: none; }
+.text { user-select: text; }
+
+.shell { display: grid; grid-template-columns: 216px 340px minmax(0, 1fr); height: 100%; }
+.shell[data-wide] { grid-template-columns: 216px minmax(0, 1fr); }
+.side { background: var(--side); display: flex; flex-direction: column; padding: 0 10px 12px; min-height: 0; }
+.drag { height: 48px; flex: none; app-region: drag; -webkit-app-region: drag; }
+.list { background: var(--list); border-inline: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.page { background: var(--page); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+
+.row { display: block; width: 100%; padding: 10px 12px; border-radius: 8px; }
+.row:hover { background: var(--hover); }
+.row[data-active] { background: var(--active); }
+.steps { display: flex; gap: 3px; width: 56px; flex: none; }
+.steps span { flex: 1; height: 4px; border-radius: 2px; background: var(--line); }
+.steps span[data-state="done"] { background: var(--mantine-color-teal-6); }
+.steps span[data-state="now"] { background: var(--mantine-color-indigo-5); }
+.steps span[data-state="stopped"] { background: var(--mantine-color-yellow-6); }
+
+.ask { background: var(--ask); border: 1px solid var(--ask-line); border-radius: 10px; padding: 16px; }
+.setting { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.setting:last-child { border-bottom: 0; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.row[data-active] .steps span:not([data-state="done"], [data-state="now"], [data-state="stopped"]) { background: color-mix(in srgb, var(--muted) 35%, transparent); }
+[role="tab"][data-active] { background: var(--active); }
+.report { white-space: pre-wrap; overflow-wrap: anywhere; }
+.setting > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.group { border: 1px solid var(--line); border-radius: 10px; padding: 0 16px; margin: 12px 0; }

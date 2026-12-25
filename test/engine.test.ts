@@ -72,6 +72,7 @@ class World {
       },
       note: async (_number, key, value, body) => this.call("note", `${key}=${value} ${body}`),
       verdict: async (_pr, verdict, body) => this.call("verdict", `${verdict.pass} ${body}`),
+      comment: async (number, body) => this.call("comment", `${number} ${body}`),
       retarget: async () => this.call("retarget"),
       closeIssue: async (number) => this.call("close", `${number}`),
       issueBody: async () => "",
@@ -285,6 +286,53 @@ describe("调度循环", () => {
     await assert.rejects(e.command("o/r", "issue:3", "unqueue"), /刚刚变了/);
     await e.command("o/r", "issue:1", "close");
     assert.equal(w.calls.at(-1), "close 1");
+  });
+  describe("答复并继续", () => {
+    const stopped = () => {
+      const w = new World();
+      const task = w.queued(1);
+      task.issue!.labels = { "auto:blocked": 1 };
+      task.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 0 });
+      task.journal.push({ type: "stop", reason: "needs_answer", round: 1 });
+      return w;
+    };
+    it("先发评论，再打继续的标签", async () => {
+      const w = stopped();
+      const e = engine([w.project({ paused: true })]);
+      await e.tick();
+      w.calls = [];
+      await e.answer("o/r", "issue:1", " 先减后折 ");
+      assert.deepEqual(w.calls, ["comment 1 先减后折", "label 1 auto:queued -"]);
+      await assert.rejects(e.answer("o/r", "issue:1", "再答一次"), /刚刚变了/);
+      assert.equal(w.calls.length, 2);
+    });
+    it("标签没打上时重试，不重复发评论；答复改了就再发", async () => {
+      const w = stopped();
+      const e = engine([w.project({ paused: true })]);
+      await e.tick();
+      w.calls = [];
+      w.broken.add("label");
+      await assert.rejects(e.answer("o/r", "issue:1", "先减"), /label 失败/);
+      await assert.rejects(e.answer("o/r", "issue:1", "先减"), /label 失败/);
+      assert.deepEqual(w.calls.filter((c) => c.startsWith("comment")), ["comment 1 先减"]);
+      w.broken.clear();
+      await e.answer("o/r", "issue:1", "先折");
+      assert.deepEqual(w.calls.slice(-2), ["comment 1 先折", "label 1 auto:queued -"]);
+    });
+    it("空的、冒充程序评论的、不是停下的、只读试跑的都不发", async () => {
+      const w = stopped();
+      w.queued(2);
+      const e = engine([w.project({ paused: true })]);
+      await e.tick();
+      w.calls = [];
+      await assert.rejects(e.answer("o/r", "issue:1", " "), /还没写/);
+      await assert.rejects(e.answer("o/r", "issue:1", "<!-- foreman:x -->"), /不能以/);
+      await assert.rejects(e.answer("o/r", "issue:2", "好"), /刚刚变了/);
+      const dry = engine([w.project({ dryRun: true })]);
+      await dry.tick();
+      await assert.rejects(dry.answer("o/r", "issue:1", "好"), /只读试跑/);
+      assert.deepEqual(w.calls, []);
+    });
   });
   it("只读试跑的项目不能从面板操作", async () => {
     const w = new World();
