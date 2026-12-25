@@ -1,5 +1,6 @@
 import { ActionIcon, Badge, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
+import appIcon from "../assets/icon.svg";
 import type { Card, Column } from "../shared/board.ts";
 import type { DesktopState } from "../shared/desktop.ts";
 import type { View } from "./App.tsx";
@@ -31,6 +32,10 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
   return (
     <nav className="side" aria-label="主导航">
       <div className="drag" />
+      <Row gap={8} px={10} pb={10} wrap="nowrap">
+        <img src={appIcon} alt="" width={22} height={22} />
+        <Text size="sm" fw={650}>Foreman</Text>
+      </Row>
       <ScrollArea flex={1} scrollbarSize={6}>
         <Stack gap={2}>
           {item()}

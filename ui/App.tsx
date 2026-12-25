@@ -2,6 +2,7 @@ import { Alert, Button, Center, Loader, Stack, Text, Title } from "@mantine/core
 import { Spotlight, spotlight } from "@mantine/spotlight";
 import { IconAlertTriangle, IconFolderPlus, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
+import appIcon from "../assets/icon.svg";
 import type { Column } from "../shared/board.ts";
 import { visible } from "../shared/format.ts";
 import { api, useAction, useDesktop } from "./api.ts";
@@ -65,6 +66,8 @@ export function App() {
         : view.at === "jobs" ? <Jobs jobs={board.jobs} reload={reload} openProject={(repo) => go({ at: "project", repo })} />
         : !projects.length ? (
           <main className="page"><Center h="100%"><Stack align="center" maw={380} gap={10}>
+            <img src={appIcon} alt="Foreman" width={64} height={64} />
+            <Text size="xs" fw={600} c="dimmed" lts={1}>FOREMAN</Text>
             <Title order={2} fz={20}>先添加一个项目</Title>
             <Text c="dimmed" ta="center" size="sm">选一个已经克隆到这台电脑的代码目录。刚加进来是停用的，设置好再启用。</Text>
             <Button mt={8} leftSection={<IconFolderPlus size={17} />} loading={busy} disabled={state.broken !== undefined} onClick={() => void addProject()}>选代码目录</Button>

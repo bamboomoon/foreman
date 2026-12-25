@@ -12,6 +12,7 @@ import { API, type Api, type Reply } from "../shared/desktop.ts";
 const MAC = process.platform === "darwin";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PAGE = join(ROOT, "dist", "index.html");
+const APP_ICON = join(ROOT, "assets", "icon.png");
 const dataDir = process.env["FOREMAN_HOME"] ?? join(homedir(), ".foreman");
 
 let window: BrowserWindow | undefined;
@@ -39,6 +40,7 @@ else {
 }
 
 async function main(): Promise<void> {
+  if (MAC && !app.isPackaged) app.dock?.setIcon(APP_ICON);
   await loadPath();
   host = new Desktop({ dataDir, changed: () => void changed() });
   serve();
@@ -71,6 +73,7 @@ function show(at?: { repo: string; ref: string }): void {
       width: 1280, height: 820, minWidth: 960, minHeight: 600,
       autoHideMenuBar: true,
       titleBarStyle: MAC ? "hiddenInset" : "default",
+      ...(!MAC && { icon: APP_ICON }),
       webPreferences: { contextIsolation: true, sandbox: true, preload: join(ROOT, "electron", "preload.cjs") },
     });
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));

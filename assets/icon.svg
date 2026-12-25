@@ -1,6 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <rect width="512" height="512" rx="112" fill="#1F7A4D"/>
-  <path d="M116 318v-22a140 140 0 0 1 280 0v22z" fill="#FFC93C"/>
-  <path d="M216 148a18 18 0 0 1 18-18h44a18 18 0 0 1 18 18v104a16 16 0 0 1-16 16h-48a16 16 0 0 1-16-16z" fill="#FFE08A"/>
-  <rect x="76" y="312" width="360" height="52" rx="26" fill="#FFF6DC"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="160" y1="100" x2="864" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#272C36"/>
+      <stop offset="55%" stop-color="#191C24"/>
+      <stop offset="100%" stop-color="#101218"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="512" cy="140" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#748FFC" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#748FFC" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="32%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="branch" x1="358" y1="700" x2="672" y2="270" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5C7CFA"/>
+      <stop offset="58%" stop-color="#4DABF7"/>
+      <stop offset="100%" stop-color="#20C997"/>
+    </linearGradient>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.34"/>
+    </filter>
+    <filter id="markShadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity="0.42"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#glow)"/>
+    <rect x="102" y="102" width="820" height="820" rx="184" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  </g>
+
+  <g filter="url(#markShadow)">
+    <path d="M 356 688 C 356 548, 654 568, 654 416 L 654 334"
+          fill="none" stroke="url(#branch)" stroke-width="86" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 552 396 L 654 274 L 756 396"
+          fill="none" stroke="#20C997" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="356" y1="382" x2="356" y2="688" stroke="#F1F3F5" stroke-width="86" stroke-linecap="round"/>
+    <circle cx="356" cy="316" r="68" fill="#191C24" stroke="#F1F3F5" stroke-width="54"/>
+    <circle cx="356" cy="706" r="76" fill="#F1F3F5"/>
+  </g>
 </svg>
