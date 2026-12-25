@@ -29,6 +29,12 @@ class FakeTool implements Tool {
   constructor(root: string) {
     this.root = root;
   }
+  async models() {
+    return [];
+  }
+  link() {
+    return "";
+  }
   async places() {
     return this.open_.map(({ id, dir }) => ({ id, dir }));
   }

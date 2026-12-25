@@ -1,6 +1,16 @@
-import { defineRpc } from "@getpaseo/plugin";
+/** 只给旧的 Paseo 插件用，插件删掉时一起删 */
+import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
-import { teamSchema } from "./settings.ts";
+import { boardSchema, commandSchema } from "./board.ts";
+import { machineSchema, teamSchema } from "./settings.ts";
+
+export const machineSettings = defineSettings({ id: "machine", scope: "host", version: 1, schema: machineSchema });
+
+export const boardRpc = defineRpc({ name: "board.read", input: z.object({}), output: boardSchema });
+const card = { repo: z.string(), ref: z.string() };
+export const commandRpc = defineRpc({ name: "board.command", input: z.object({ ...card, command: commandSchema }), output: z.object({}) });
+export const runJobRpc = defineRpc({ name: "job.run", input: z.object({ repo: z.string(), id: z.string() }), output: z.object({}) });
+export const chooseRpc = defineRpc({ name: "board.choose", input: z.object({ ...card, session: z.string() }), output: z.object({}) });
 
 /** 团队设置存在哪：设置 Issue，没有就在本机 */
 const where = z.object({ repo: z.string(), issue: z.number().optional() });

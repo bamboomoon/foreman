@@ -10,9 +10,8 @@ import { Records } from "./server/records.ts";
 import { Loader, sessionsOn } from "./server/setup.ts";
 import { TeamStore } from "./server/team.ts";
 import { PaseoTool } from "./server/tools/paseo.ts";
-import { boardRpc, chooseRpc, commandRpc, runJobRpc } from "./shared/board.ts";
-import { createIssueRpc, initTeamRpc, inspectRpc, readTeamRpc, saveTeamRpc, statusRpc } from "./shared/rpc.ts";
-import { machineSettings, type Machine } from "./shared/settings.ts";
+import { boardRpc, chooseRpc, commandRpc, machineSettings, runJobRpc, createIssueRpc, initTeamRpc, inspectRpc, readTeamRpc, saveTeamRpc, statusRpc } from "./shared/rpc.ts";
+import type { Machine } from "./shared/settings.ts";
 
 const INTERVAL = 2 * 60_000;
 const LOG_LINES = 200;

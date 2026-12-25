@@ -1,5 +1,5 @@
-/** 本机 Paseo 有哪些提供方和模型，以及换提供方、换模型后其余几项怎么填 */
-import type { AgentChoice } from "../shared/settings.ts";
+/** 编程工具里有哪些提供方和模型，以及换提供方、换模型后其余几项怎么填 */
+import type { AgentChoice } from "./settings.ts";
 
 export interface Option { label: string; value: string }
 interface Mode extends Option { unattended: boolean }

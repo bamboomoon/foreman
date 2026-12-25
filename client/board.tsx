@@ -3,11 +3,11 @@ import { useRpc, useSettings, type PluginScreenProps, type PluginSidebarItemProp
 import { ExternalLink, Icon, ProviderIcon, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { boardRpc, chooseRpc, COLUMNS, commandRpc, runJobRpc, type Board, type Card, type Column, type Command, type JobCard } from "../shared/board.ts";
-import { machineSettings } from "../shared/settings.ts";
+import { COLUMNS, type Board, type Card, type Column, type Command, type JobCard } from "../shared/board.ts";
+import { boardRpc, chooseRpc, commandRpc, machineSettings, runJobRpc } from "../shared/rpc.ts";
 import { scheduleText } from "../shared/jobs.ts";
-import { fillOf, raisedOf, timeText, trialText, visible, whenText, type Filter } from "./format.ts";
-import { split } from "./models.ts";
+import { fillOf, raisedOf, timeText, trialText, visible, whenText, type Filter } from "../shared/format.ts";
+import { split } from "../shared/models.ts";
 import { Button, Note, Row, Sides, ThemeContext, useColors, usePolled, useTask } from "./parts.tsx";
 
 export const BOARD = "board";

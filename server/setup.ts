@@ -129,6 +129,11 @@ export class Loader {
     this.problems.set(repo, message);
   }
 
+  /** 换了编程工具，会话要重新接 */
+  forget(): void {
+    this.parts.clear();
+  }
+
   connect(repo: string, trunk = "main"): Forge {
     return this.o.forge?.(repo, trunk) ?? new GitHub(repo, trunk);
   }

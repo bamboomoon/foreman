@@ -6,7 +6,7 @@ import { BLANK_TEMPLATE, JOB_TEMPLATES, scheduleText } from "../shared/jobs.ts";
 import { readTeamRpc, saveTeamRpc } from "../shared/rpc.ts";
 import type { Job, Team } from "../shared/settings.ts";
 import { FlowForm } from "./flow.tsx";
-import { agentText } from "./format.ts";
+import { agentText } from "../shared/format.ts";
 import { JobForm } from "./job.tsx";
 import { Button, ItemRow, Note, Row, useLoad, useTask, type Commit } from "./parts.tsx";
 

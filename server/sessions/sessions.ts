@@ -14,7 +14,7 @@ export interface Observed {
   /** 用完额度的账号和恢复时间 */
   quota: Record<string, Time>;
   /** 只用来显示 */
-  view?: { workspaceId: string; sessions: Record<string, { title: string; model: string }> };
+  view?: { workspaceId: string; sessions: Record<string, { title: string; model: string; /** 每件活什么时候派的、什么时候停的 */ turns?: Record<string, { at: Time; endedAt?: Time }> }> };
 }
 
 export interface Launch {

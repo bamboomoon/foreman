@@ -3,12 +3,11 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "electron/main.js",
+  "main": "dist-main/main.js",
   "scripts": {
     "typecheck": "tsc",
-    "dev": "vite",
-    "build": "vite build",
-    "start": "vite build && electron ."
+    "build": "vite build && vite build -c vite.main.config.ts",
+    "start": "npm run build && electron ."
   },
   "dependencies": {
     "@mantine/core": "^9.9.2",
@@ -20,6 +19,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",

@@ -1,4 +1,5 @@
 import type { Agent, Time } from "../model.ts";
+import type { Provider } from "../../shared/models.ts";
 import type { Entry } from "../sessions/transcript.ts";
 
 /** 编程工具里的一个工作区：一个 git 工作树 */
@@ -33,6 +34,10 @@ export interface PlaceRequest {
 
 /** 接一个编程工具要做的全部事情。不懂单子和流程，也不自己存东西。 */
 export interface Tool {
+  /** 有哪些模型可选 */
+  models(): Promise<Provider[]>;
+  /** 点开后直接跳到这个会话的地址；工具做不到就只打开工具 */
+  link(session: string): string;
   /** 所有没归档的工作区，不分项目 */
   places(): Promise<Place[]>;
   open(request: PlaceRequest): Promise<Place>;

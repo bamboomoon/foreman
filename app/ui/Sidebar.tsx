@@ -1,18 +1,21 @@
 import { ActionIcon, Badge, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { IconBell, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
-import { useState } from "react";
+import type { Card, Column } from "../../shared/board.ts";
+import type { DesktopState } from "../../shared/desktop.ts";
 import type { View } from "./App.tsx";
-import { GROUPS, TICKETS, type Group } from "./model.ts";
+import { api, useAction } from "./api.ts";
+import { GROUPS, shortName, TOOLS } from "./model.ts";
 
 const ICONS = { attention: IconBell, working: IconProgress, queued: IconClock, done: IconCircleCheck };
-const PROJECTS = [{ repo: "web", note: "" }, { repo: "api", note: "" }, { repo: "docs", note: "" }];
-const count = (group?: Group) => TICKETS.filter((t) => !group || t.group === group).length;
 
-export function Sidebar({ view, setView }: { view: View; setView(view: View): void }) {
-  const [paused, setPaused] = useState(false);
-  const item = (group?: Group) => {
+export function Sidebar({ state, cards, view, setView }: { state: DesktopState; cards: Card[]; view: View; setView(view: View): void }) {
+  const { busy, run } = useAction();
+  const { settings, board, problems, tool } = state;
+  const { machine } = settings;
+  const { paused } = machine;
+  const item = (group?: Column) => {
     const Icon = group ? ICONS[group] : IconInbox;
-    const n = count(group);
+    const n = cards.filter((c) => !group || c.column === group).length;
     return (
       <NavLink
         key={group ?? "all"} component="button" label={group ? GROUPS[group] : "全部"} leftSection={<Icon size={17} stroke={1.7} />}
@@ -22,18 +25,21 @@ export function Sidebar({ view, setView }: { view: View; setView(view: View): vo
       />
     );
   };
+  const note = (repo: string, mode: string) =>
+    problems.some((p) => p.repo === repo) ? "有问题" : mode === "off" ? "停用" : mode === "dry" ? "试跑" : board.projects.find((p) => p.repo === repo)?.paused ? "已暂停" : "";
+  const connected = tool.error !== undefined ? "没连上" : tool.connected ? "已连接" : "正在连接";
   return (
     <nav className="side" aria-label="主导航">
       <div className="drag" />
       <ScrollArea flex={1} scrollbarSize={6}>
         <Stack gap={2}>
           {item()}
-          {(Object.keys(GROUPS) as Group[]).map(item)}
-          <Text size="xs" c="dimmed" px={12} pt={18} pb={4}>项目</Text>
-          {PROJECTS.map(({ repo, note }) => (
+          {(Object.keys(GROUPS) as Column[]).map(item)}
+          {machine.projects.length ? <Text size="xs" c="dimmed" px={12} pt={18} pb={4}>项目</Text> : null}
+          {machine.projects.map(({ repo, mode }) => (
             <NavLink
-              key={repo} component="button" label={repo} leftSection={<IconFolder size={17} stroke={1.7} />} py={6} variant="light" style={{ borderRadius: 7 }}
-              active={view.at === "project" && view.repo === repo} rightSection={<Text size="xs" c="dimmed">{note}</Text>} onClick={() => setView({ at: "project", repo })}
+              key={repo} component="button" label={shortName(repo)} title={repo} leftSection={<IconFolder size={17} stroke={1.7} />} py={6} variant="light" style={{ borderRadius: 7 }}
+              active={view.at === "project" && view.repo === repo} rightSection={<Text size="xs" c="dimmed">{note(repo, mode)}</Text>} onClick={() => setView({ at: "project", repo })}
             />
           ))}
         </Stack>
@@ -41,17 +47,17 @@ export function Sidebar({ view, setView }: { view: View; setView(view: View): vo
       <Stack gap={8} px={12} pt={12}>
         <Row justify="space-between" wrap="nowrap">
           <div>
-            <Text size="sm" fw={600}>{paused ? "本机已暂停" : "本机 2/2"}</Text>
-            <Text size="xs" c="dimmed">Alma 已连接</Text>
+            <Text size="sm" fw={600}>{paused ? "本机已暂停" : `本机 ${board.used}/${machine.total ?? "不限"}`}</Text>
+            <Text size="xs" c={tool.error !== undefined ? "var(--warn)" : "dimmed"}>{`${TOOLS[settings.tool]} ${connected}`}</Text>
           </div>
           <Row gap={2} wrap="nowrap">
             <Tooltip label={paused ? "恢复：继续接新单" : "暂停：不接新单，正在跑的会跑完"}>
-              <ActionIcon variant="subtle" color="gray" aria-label={paused ? "恢复本机" : "暂停本机"} onClick={() => setPaused(!paused)}>{paused ? <IconPlayerPlay size={17} /> : <IconPlayerPause size={17} />}</ActionIcon>
+              <ActionIcon variant="subtle" color="gray" loading={busy} aria-label={paused ? "恢复本机" : "暂停本机"} onClick={() => void run(() => api.saveSettings({ ...settings, machine: { ...machine, paused: !paused } }))}>{paused ? <IconPlayerPlay size={17} /> : <IconPlayerPause size={17} />}</ActionIcon>
             </Tooltip>
             <Tooltip label="设置"><ActionIcon variant={view.at === "settings" ? "light" : "subtle"} color={view.at === "settings" ? "indigo" : "gray"} aria-label="设置" onClick={() => setView({ at: "settings" })}><IconSettings size={17} /></ActionIcon></Tooltip>
           </Row>
         </Row>
-        <Progress size={4} value={100} color={paused ? "gray" : "indigo"} aria-label="名额用了 2 个，共 2 个" />
+        {machine.total === null ? null : <Progress size={4} value={(board.used / machine.total) * 100} color={paused ? "gray" : "indigo"} aria-label={`名额用了 ${board.used} 个，共 ${machine.total} 个`} />}
       </Stack>
     </nav>
   );

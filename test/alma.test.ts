@@ -173,6 +173,11 @@ describe("Alma 适配器", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it("列出模型和思考档位", async () => {
+    const [provider] = await tool.models();
+    assert.equal(provider!.value, "claude");
+    assert.deepEqual(provider!.models.map((m) => [m.value, m.thinking.map((t) => t.value)]), [["opus", ["low", "high"]]]);
+  });
   it("工作树从指定的起点开始，重复建返回原来的", async () => {
     const place = await tool.open(request());
     assert.equal(sh(place.dir, "rev-parse", "HEAD"), sh(repo, "rev-parse", "origin/main"));

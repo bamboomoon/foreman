@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rowsText, whenText } from "../client/format.ts";
-import { chooseModel, chooseProvider, providersOf, split } from "../client/models.ts";
+import { rowsText, whenText } from "../shared/format.ts";
+import { chooseModel, chooseProvider, providersOf, split } from "../shared/models.ts";
 
 const [anti, pi, off, late, empty] = providersOf({ entries: [
   { provider: "antigravity", label: "Antigravity", status: "ready", enabled: true,

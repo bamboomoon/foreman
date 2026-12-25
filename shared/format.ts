@@ -1,6 +1,6 @@
 /** 面板上的文字和筛选，不依赖界面 */
-import type { Board, Card } from "../shared/board.ts";
-import type { Team } from "../shared/settings.ts";
+import type { Board, Card } from "./board.ts";
+import type { Team } from "./settings.ts";
 import { split } from "./models.ts";
 
 /** 用文字颜色叠一层淡底色，放在哪种背景上都比背景突出，深色浅色都一样 */

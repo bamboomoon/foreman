@@ -1,5 +1,4 @@
 /** 任务面板的数据，后台和界面共用 */
-import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const COLUMNS = { queued: "排队", working: "进行中", attention: "待你处理", done: "已完成" } as const;
@@ -8,6 +7,23 @@ export type Column = keyof typeof COLUMNS;
 /** 都等同于人改标签或关单 */
 export const commandSchema = z.enum(["continue", "stop", "close", "unqueue", "release"]);
 export type Command = z.output<typeof commandSchema>;
+
+export const STAGES = ["开发", "CI", "审核", "可以合并"] as const;
+/** 四道工序各到哪了，顺序同 STAGES */
+const stageSchema = z.object({ state: z.enum(["done", "now", "stopped", "todo"]), note: z.string() });
+export type Stage = z.output<typeof stageSchema>;
+
+/** 这张单经过了什么。别的机器做的，只有结果，没有时间和回复 */
+const eventSchema = z.object({
+  kind: z.enum(["claim", "work", "running", "pass", "reject", "ask", "broken", "continue", "done"]),
+  title: z.string(),
+  text: z.string(),
+  at: z.number().optional(),
+  /** 会话的完整回复 */
+  report: z.string().optional(),
+  session: z.string().optional(),
+});
+export type TicketEvent = z.output<typeof eventSchema>;
 
 const cardSchema = z.object({
   repo: z.string(),
@@ -21,6 +37,11 @@ const cardSchema = z.object({
   step: z.string(),
   /** 停下时要人做什么 */
   todo: z.string().optional(),
+  /** 停下时会话最后的说明 */
+  report: z.string().optional(),
+  stages: z.array(stageSchema),
+  /** 新的在前 */
+  events: z.array(eventSchema),
   hints: z.array(z.string()),
   /** 只读试跑：启用后会做什么；现在没事可做就没有 */
   plan: z.string().optional(),
@@ -56,7 +77,7 @@ const jobCardSchema = z.object({
 });
 export type JobCard = z.output<typeof jobCardSchema>;
 
-const boardSchema = z.object({
+export const boardSchema = z.object({
   /** 最近一次读平台的时间，0 是还没读过 */
   readAt: z.number(),
   used: z.number(),
@@ -73,9 +94,3 @@ const boardSchema = z.object({
   jobs: z.array(jobCardSchema),
 });
 export type Board = z.output<typeof boardSchema>;
-
-export const boardRpc = defineRpc({ name: "board.read", input: z.object({}), output: boardSchema });
-const card = { repo: z.string(), ref: z.string() };
-export const commandRpc = defineRpc({ name: "board.command", input: z.object({ ...card, command: commandSchema }), output: z.object({}) });
-export const runJobRpc = defineRpc({ name: "job.run", input: z.object({ repo: z.string(), id: z.string() }), output: z.object({}) });
-export const chooseRpc = defineRpc({ name: "board.choose", input: z.object({ ...card, session: z.string() }), output: z.object({}) });

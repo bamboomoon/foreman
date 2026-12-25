@@ -2,9 +2,10 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { ExternalLink, SettingsCard, SettingsSection } from "@getpaseo/plugin/client/ui";
 import { Text } from "react-native";
-import { boardRpc, COLUMNS } from "../shared/board.ts";
+import { COLUMNS } from "../shared/board.ts";
+import { boardRpc } from "../shared/rpc.ts";
 import type { ProjectEntry } from "../shared/settings.ts";
-import { trialText, visible, whenText } from "./format.ts";
+import { trialText, visible, whenText } from "../shared/format.ts";
 import { ItemRow, Note, useColors, usePolled } from "./parts.tsx";
 
 export function Trial({ project: { repo, jobs: joinJobs }, problem }: { project: ProjectEntry; problem: string | undefined }) {

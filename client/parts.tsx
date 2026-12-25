@@ -4,7 +4,7 @@ import { Icon, SettingsRow, TextInput } from "@getpaseo/plugin/client/ui";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Team } from "../shared/settings.ts";
-import { fillOf } from "./format.ts";
+import { fillOf } from "../shared/format.ts";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 

@@ -1,4 +1,5 @@
 import type { PaseoApi } from "@getpaseo/client";
+import { providersOf, type Provider } from "../../shared/models.ts";
 import type { Agent } from "../model.ts";
 import type { Entry } from "../sessions/transcript.ts";
 import type { Place, PlaceRequest, Tool, ToolSession } from "./tool.ts";
@@ -8,6 +9,14 @@ export class PaseoTool implements Tool {
 
   constructor(paseo: PaseoApi) {
     this.paseo = paseo;
+  }
+
+  async models(): Promise<Provider[]> {
+    return providersOf(await this.paseo.providers.snapshot());
+  }
+
+  link(): string {
+    return "paseo://";
   }
 
   async places(): Promise<Place[]> {

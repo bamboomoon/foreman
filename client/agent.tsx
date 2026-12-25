@@ -3,7 +3,7 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { createContext, useContext, useEffect, useState } from "react";
 import type { AgentChoice } from "../shared/settings.ts";
-import { chooseModel, chooseProvider, providersOf, split, type Option, type Provider } from "./models.ts";
+import { chooseModel, chooseProvider, providersOf, split, type Option, type Provider } from "../shared/models.ts";
 import { messageOf } from "./parts.tsx";
 
 /** 还没读到时是 undefined */

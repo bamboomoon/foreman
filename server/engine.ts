@@ -1,9 +1,11 @@
 import { cardOf, commandsOf, labelChange } from "./board.ts";
 import type { Board, Command } from "../shared/board.ts";
 import type { Job } from "../shared/settings.ts";
-import { decide, holdsSlot } from "./flow.ts";
+import { decide, holdsSlot, stageOf } from "./flow.ts";
 import type { Forge, Snapshot } from "./forge/forge.ts";
+import { isOurs } from "./forge/markers.ts";
 import { fixName, noteText, stopText } from "./forge/texts.ts";
+import { lastReport } from "./history.ts";
 import { progressOf } from "./journal.ts";
 import type { Action, FlowSettings, Local, Ref, Task, Time } from "./model.ts";
 import { currentClaim } from "./ownership.ts";
@@ -88,6 +90,9 @@ export class Engine {
   private running?: Promise<void>;
   private again = false;
 
+  /** 答复已经发出、标签还没打上的单，重试时不再发一遍 */
+  private readonly answered = new Map<string, string>();
+
   private readonly periodic: Periodic;
 
   constructor(options: EngineOptions) {
@@ -150,6 +155,28 @@ export class Engine {
       const { target, add, remove } = labelChange(task, command);
       await project.forge.label(target === "issue" ? Number(ref.split(":")[1]) : task.pr!.number, add, remove);
     }
+    await this.look(project, ref);
+  }
+
+  /** 把人的答复发成评论，再让单子继续 */
+  async answer(repo: string, ref: Ref, text: string): Promise<void> {
+    const body = text.trim();
+    if (!body) throw new Error("还没写答复");
+    // 这个开头的评论会被当成程序写的，会话读不到
+    if (isOurs(body)) throw new Error("答复不能以 <!-- foreman: 开头");
+    const project = this.projectOf(repo);
+    const { task } = await project.forge.read(ref);
+    const stage = stageOf(task);
+    if ((stage !== "blocked" && stage !== "failed") || !commandsOf(task).includes("continue")) throw new Error("这张单刚刚变了，看一下最新状态再操作");
+    const { target, add, remove } = labelChange(task, "continue");
+    const number = target === "issue" ? Number(ref.split(":")[1]) : task.pr!.number;
+    const key = `${repo}/${ref}`;
+    if (this.answered.get(key) !== body) {
+      await project.forge.comment(number, body);
+      this.answered.set(key, body);
+    }
+    await project.forge.label(number, add, remove);
+    this.answered.delete(key);
     await this.look(project, ref);
   }
 
@@ -467,11 +494,6 @@ function titleOf(key: string, task: Task, reviewer?: string): string {
   if (step === "review") return `审核 · ${reviewer} · ${head!.slice(0, 7)}`;
   if (step === "rework") return fixName(progressOf(task).reworks, (n) => ` ${n}`);
   return step === "base" ? "合并前置" : "开发";
-}
-
-function lastReport(local: Local): string | undefined {
-  const last = local.sessions.filter((s) => s.turns.length).sort((a, b) => a.lastActivityAt - b.lastActivityAt).at(-1);
-  return last?.turns.at(-1)?.report;
 }
 
 function reportOf(local: Local, prefix: string): string | undefined {

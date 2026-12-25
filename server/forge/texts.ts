@@ -21,7 +21,7 @@ export const STOP: Record<StopReason, { what: string; todo: string }> = {
   ci_failed: { what: "CI 失败，而自动修改关着", todo: "自己改，或重跑 CI" },
   ci_missing: { what: "要求 CI，却一直没有出现", todo: "检查 CI 配置，或在设置里关掉 CI" },
   session_crashed: { what: "会话启动失败或中途崩溃，重试后仍不行", todo: "检查这台机器" },
-  session_stuck: { what: "会话卡死，而且停不掉", todo: "在 Paseo 里手动停掉它" },
+  session_stuck: { what: "会话卡死，而且停不掉", todo: "在编程工具里手动停掉它" },
   no_result: { what: "会话结束了，没有提交，也没有说明", todo: "看会话记录" },
   no_verdict: { what: "审核者一直给不出结论", todo: "检查审核者的配置和账号" },
   unpushed: { what: "有代码没推送上去，留在本机工作区", todo: "检查推送权限，或手动推送" },
@@ -38,7 +38,7 @@ export function stopText(reason: StopReason, o: { hasPr: boolean; machine: strin
     `**停下了：${what}。**`,
     ...(o.report ? [`会话的说明：\n\n${quote(o.report)}`] : []),
     `需要你做：${todo}，然后在 ${label} 继续。`,
-    `机器 ${o.machine}，Paseo 工作区“${o.workspace}”。原因编号 \`${reason}\`。`,
+    `机器 ${o.machine}，工作区“${o.workspace}”。原因编号 \`${reason}\`。`,
   ].join("\n\n");
 }
 

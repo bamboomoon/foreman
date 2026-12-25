@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
+import type { Provider } from "../../shared/models.ts";
 import { Git } from "../git.ts";
 import type { Agent, Time } from "../model.ts";
 import type { Entry } from "../sessions/transcript.ts";
@@ -52,7 +53,7 @@ const messageSchema = z.object({
   updatedAt: z.string(),
 });
 const modelsSchema = z.object({
-  data: z.array(z.object({ providerId: z.string(), id: z.string(), capabilities: z.looseObject({ reasoningLevels: z.array(z.string()).nullish() }).nullish() })),
+  data: z.array(z.object({ providerId: z.string(), providerName: z.string().nullish(), id: z.string(), name: z.string().nullish(), capabilities: z.looseObject({ reasoningLevels: z.array(z.string()).nullish() }).nullish() })),
 });
 type Workspace = z.infer<typeof workspaceSchema>;
 type Thread = z.infer<typeof threadSchema>;
@@ -80,6 +81,21 @@ export class AlmaTool implements Tool {
     this.url = url;
     this.worktrees = worktrees;
     this.confirmMs = confirmMs;
+  }
+
+  async models(): Promise<Provider[]> {
+    const { data } = modelsSchema.parse(await this.request("GET", "/api/models"));
+    const providers = new Map<string, Provider>();
+    for (const m of data) {
+      const provider = providers.get(m.providerId) ?? { value: m.providerId, label: m.providerName ?? m.providerId, state: "ready", models: [], modes: [] };
+      providers.set(m.providerId, provider);
+      provider.models.push({ value: m.id, label: m.name ?? m.id, preferred: false, thinking: (m.capabilities?.reasoningLevels ?? []).map((value) => ({ value, label: value })) });
+    }
+    return [...providers.values()];
+  }
+
+  link(session: string): string {
+    return `alma://thread/${encodeURIComponent(session)}`;
   }
 
   // ---- 工作区 ----

@@ -1,8 +1,8 @@
 import { usePaseo, useRpc, useSettings, type PluginSurfaceProps, type SettingsState } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsAction, SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { initTeamRpc, inspectRpc, statusRpc } from "../shared/rpc.ts";
-import { firstError, machineSchema, machineSettings, type Machine, type ProjectEntry } from "../shared/settings.ts";
+import { machineSettings, initTeamRpc, inspectRpc, statusRpc } from "../shared/rpc.ts";
+import { firstError, machineSchema, type Machine, type ProjectEntry } from "../shared/settings.ts";
 import { ProvidersContext, useProviders } from "./agent.tsx";
 import { Button, ItemRow, Note, NumberField, TextField, ThemeContext, useLoad, usePolled, useTask } from "./parts.tsx";
 import { MODES, ProjectPage } from "./project.tsx";

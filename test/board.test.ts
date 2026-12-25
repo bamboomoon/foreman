@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fillOf, raisedOf, visible, duration, timeText, trialText } from "../client/format.ts";
+import { fillOf, raisedOf, visible, duration, timeText, trialText } from "../shared/format.ts";
 import { cardOf, commandsOf, labelChange } from "../server/board.ts";
 import { lastWriter } from "../server/flow.ts";
 import type { JournalEntry, Local, PullRequest, Session, Task } from "../server/model.ts";
@@ -142,5 +142,37 @@ describe("面板的显示", () => {
     assert.equal(visible([old], none, now).length, 0);
     assert.equal(visible([old], { ...none, allDone: true }, now).length, 1);
     assert.deepEqual(visible([mine, waiting], { ...none, machine: "二号机" }, now), [waiting]);
+  });
+});
+
+describe("四道工序和过程", () => {
+  const states = (t: Task) => card(t)!.stages.map((s) => s.state).join(" ");
+  const stop = (reason: Extract<JournalEntry, { type: "stop" }>["reason"]): JournalEntry => ({ type: "stop", reason });
+  it("做到哪道工序，前面的算做完，停下时标在停的那道", () => {
+    assert.equal(states(queued([])), "todo todo todo todo");
+    assert.equal(states(task()), "now todo todo todo");
+    assert.equal(states(task({ pr: pr({ ci: "pending" }) }, [adopted])), "done now todo todo");
+    assert.equal(states(task({ pr: pr() }, [adopted])), "done done now todo");
+    assert.equal(states(task({}, [stop("needs_answer")])), "stopped todo todo todo");
+    assert.equal(states(task({ pr: pr() }, [adopted, stop("ci_missing")])), "done stopped todo todo");
+    assert.equal(states(task({ pr: pr() }, [adopted, stop("needs_answer")])), "done done stopped todo");
+    assert.equal(states(task({ pr: pr({ labels: { "auto:pr": 1, "auto:ready": 800 } }) }, [adopted, { type: "done", head: "h" }, { type: "handed-over" }])), "done done done now");
+  });
+  it("本机的会话带时间和回复，新的在前", () => {
+    const local: Local = { sessions: [
+      { id: "dev", role: "writer", state: "ended", startedAt: 300, lastActivityAt: 400, turns: [{ key: "issue:7/1/dev/0/0", outcome: { kind: "finished" }, report: "做好了" }] },
+      { id: "rev", role: "review", reviewer: "a", state: "ended", startedAt: 500, lastActivityAt: 600, turns: [{ key: "issue:7/1/review/0/h/first/a/0", outcome: { kind: "verdict", pass: false, head: "h" }, report: "有漏洞" }] },
+    ] };
+    const { events } = card(task({ pr: pr({ verdicts: [{ reviewer: "a", head: "h", pass: false }] }) }, [adopted]), local)!;
+    assert.deepEqual(events.map((e) => [e.kind, e.title, e.at, e.report, e.session]), [
+      ["reject", "a 审核不通过", 500, "有漏洞", "rev"], ["work", "开发", 300, "做好了", "dev"], ["claim", "开始处理", 200, undefined, undefined],
+    ]);
+  });
+  it("别的机器做的，从结论和进度记录补上，没有时间", () => {
+    const rejected: JournalEntry = { type: "rework", cause: "review", head: "h1", feedback: [] };
+    const verdicts = [{ reviewer: "a", head: "h1", pass: false }, { reviewer: "a", head: "h2", pass: true }];
+    const { events } = card(task({ pr: pr({ head: "h2", verdicts }) }, [adopted, rejected]))!;
+    assert.deepEqual(events.map((e) => e.kind), ["pass", "work", "reject", "claim"]);
+    assert.ok(events.slice(0, 3).every((e) => e.at === undefined));
   });
 });

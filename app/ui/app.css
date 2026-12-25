@@ -36,3 +36,6 @@ body { user-select: none; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 .row[data-active] .steps span:not([data-state="done"], [data-state="now"], [data-state="stopped"]) { background: color-mix(in srgb, var(--muted) 35%, transparent); }
 [role="tab"][data-active] { background: var(--active); }
+.report { white-space: pre-wrap; overflow-wrap: anywhere; }
+.setting > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.group { border: 1px solid var(--line); border-radius: 10px; padding: 0 16px; margin: 12px 0; }

@@ -1,36 +1,83 @@
+import { Alert, Button, Center, Loader, Stack, Text, Title } from "@mantine/core";
 import { Spotlight, spotlight } from "@mantine/spotlight";
-import { IconSearch } from "@tabler/icons-react";
-import { useState } from "react";
+import { IconAlertTriangle, IconFolderPlus, IconSearch } from "@tabler/icons-react";
+import { useEffect, useState } from "react";
+import type { Column } from "../../shared/board.ts";
+import { visible } from "../../shared/format.ts";
+import { api, useAction, useDesktop } from "./api.ts";
 import { FlowSettings } from "./FlowSettings.tsx";
-import { TICKETS, type Group } from "./model.ts";
+import { idOf, statusOf, TOOLS } from "./model.ts";
 import { Settings } from "./Settings.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TicketDetail } from "./TicketDetail.tsx";
 import { TicketList } from "./TicketList.tsx";
 
-export type View = { at: "tickets"; group?: Group } | { at: "project"; repo: string } | { at: "settings" };
+export type View = { at: "tickets"; group?: Column } | { at: "project"; repo: string } | { at: "settings" };
 
 export function App() {
+  const { state, reload } = useDesktop();
   const [view, setView] = useState<View>({ at: "tickets" });
-  const [open, setOpen] = useState(TICKETS[0]!.id);
-  const shown = view.at === "tickets" ? TICKETS.filter((t) => !view.group || t.group === view.group) : [];
-  const ticket = shown.find((t) => t.id === open) ?? shown[0];
+  const [open, setOpen] = useState<string>();
+  /** 改了没保存，离开前要问 */
+  const [dirty, setDirty] = useState(false);
+  const { busy, run } = useAction();
+  const go = (next: View) => {
+    if (dirty && !window.confirm("开发流程改了还没保存，离开会丢掉这次修改。要离开吗？")) return false;
+    setDirty(false);
+    setView(next);
+    return true;
+  };
+  const show = (id: string) => { if (go({ at: "tickets" })) setOpen(id); };
+  // 通知和托盘随时会来，要用最新的 go
+  useEffect(() => window.foreman.onOpen((at) => show(idOf(at))));
+
+  if (!state) return <Center h="100%"><Loader size="sm" /></Center>;
+  const { settings, board, tool } = state;
+  const { projects } = settings.machine;
+  const addProject = () => run(async () => {
+    const dir = await api.pickFolder();
+    if (!dir) return;
+    const { repo } = await api.addProject(dir);
+    await reload();
+    go({ at: "project", repo });
+  });
+
+  const group = view.at === "tickets" ? view.group : undefined;
+  const cards = visible(board.cards, { repo: "", machine: "", allDone: group === "done" }, Date.now());
+  const shown = cards.filter((c) => !group || c.column === group);
+  const order: Column[] = ["attention", "working", "queued", "done"];
+  const first = order.flatMap((column) => shown.filter((c) => c.column === column))[0];
+  const card = shown.find((c) => idOf(c) === open) ?? first;
+  const project = view.at === "project" ? projects.find((p) => p.repo === view.repo) : undefined;
+
+  const warnings = [
+    ...(state.broken ? [{ text: state.broken }] : []),
+    ...(tool.error !== undefined ? [{ text: `连不上 ${TOOLS[settings.tool]}，先等着，不接新单。${tool.error}` }] : []),
+    ...state.problems.map(({ repo, message }) => ({ text: `${repo}：${message}` })),
+    ...board.projects.flatMap(({ repo, trial }) => (trial?.error ? [{ text: `${repo}：${trial.error}` }] : [])),
+  ];
   return (
-    <div className="shell" data-wide={view.at !== "tickets" || undefined}>
-      <Sidebar view={view} setView={setView} />
-      {view.at === "project" ? <FlowSettings key={view.repo} repo={view.repo} /> : view.at === "settings" ? <Settings openProject={(repo) => setView({ at: "project", repo })} /> : (
-        <>
-          <TicketList tickets={shown} open={ticket?.id} setOpen={setOpen} search={spotlight.open} />
-          <TicketDetail key={ticket?.id} ticket={ticket} />
-        </>
-      )}
+    <div className="shell" data-wide={view.at !== "tickets" || !projects.length || undefined}>
+      <Sidebar state={state} cards={cards} view={view} setView={go} />
+      {view.at === "settings" ? <Settings state={state} reload={reload} openProject={(repo) => go({ at: "project", repo })} addProject={addProject} adding={busy} />
+        : project ? <FlowSettings key={project.repo} project={project} state={state} reload={reload} setDirty={setDirty} />
+        : !projects.length ? (
+          <main className="page"><Center h="100%"><Stack align="center" maw={380} gap={10}>
+            <Title order={2} fz={20}>先添加一个项目</Title>
+            <Text c="dimmed" ta="center" size="sm">选一个已经克隆到这台电脑的代码目录。刚加进来是停用的，设置好再启用。</Text>
+            <Button mt={8} leftSection={<IconFolderPlus size={17} />} loading={busy} disabled={state.broken !== undefined} onClick={() => void addProject()}>选代码目录</Button>
+            {warnings.map((w) => <Alert key={w.text} color="yellow" icon={<IconAlertTriangle />} w="100%">{w.text}</Alert>)}
+          </Stack></Center></main>
+        ) : (
+          <>
+            <TicketList cards={shown} readAt={board.readAt} warnings={warnings.map((w) => w.text)} open={card && idOf(card)} setOpen={setOpen} search={spotlight.open} />
+            <TicketDetail key={card && idOf(card)} card={card} tool={TOOLS[settings.tool]} total={board.total} reload={reload} />
+          </>
+        )}
       <Spotlight
         shortcut="mod + K" nothingFound="没有找到" highlightQuery scrollable maxHeight={420}
         searchProps={{ leftSection: <IconSearch size={18} />, placeholder: "搜索编号、标题或项目" }}
-        actions={TICKETS.map((t) => ({
-          id: t.id, label: t.title, description: `${t.repo} #${t.number} · ${t.status}`,
-          onClick: () => { setView({ at: "tickets" }); setOpen(t.id); },
-        }))}
+        actions={board.cards.map((c) => ({ id: idOf(c), label: c.title, description: `${c.repo} #${c.number} · ${statusOf(c)}`, onClick: () => show(idOf(c)) }))}
       />
     </div>
   );

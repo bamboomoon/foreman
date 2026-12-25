@@ -3,8 +3,15 @@
     "target": "esnext",
     "module": "esnext",
     "moduleResolution": "bundler",
-    "lib": ["esnext", "dom", "dom.iterable"],
-    "types": ["vite/client"],
+    "lib": [
+      "esnext",
+      "dom",
+      "dom.iterable"
+    ],
+    "types": [
+      "vite/client",
+      "node"
+    ],
     "strict": true,
     "noEmit": true,
     "noUncheckedIndexedAccess": true,
@@ -15,5 +22,10 @@
     "skipLibCheck": true,
     "jsx": "react-jsx"
   },
-  "include": ["ui", "vite.config.ts"]
+  "include": [
+    "ui",
+    "electron",
+    "vite.config.ts",
+    "vite.main.config.ts"
+  ]
 }

@@ -2,7 +2,7 @@
 import { SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text } from "react-native";
-import { fillOf } from "./format.ts";
+import { fillOf } from "../shared/format.ts";
 import { scheduleText } from "../shared/jobs.ts";
 import { teamSchema, type Job, type Team } from "../shared/settings.ts";
 import { AgentPicker } from "./agent.tsx";

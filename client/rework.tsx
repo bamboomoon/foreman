@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Team } from "../shared/settings.ts";
 import { AgentPicker } from "./agent.tsx";
-import { raisedOf, rowsText } from "./format.ts";
+import { raisedOf, rowsText } from "../shared/format.ts";
 import { Button, Note, Row, useColors } from "./parts.tsx";
 
 type ReworkRow = Team["rework"]["rows"][number];

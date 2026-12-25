@@ -59,7 +59,7 @@ export class LocalSessions implements Sessions {
     }
     if (!current) return { local: { sessions }, quota };
     const { record, place } = current;
-    const view = { workspaceId: place.id, sessions: Object.fromEntries(listed.map(({ tool }) => [tool.id, { title: tool.title, model: tool.model }])) };
+    const view = { workspaceId: place.id, sessions: Object.fromEntries(listed.map(({ tool }) => [tool.id, { title: tool.title, model: tool.model, turns: this.turnTimes(tool) }])) };
 
     const git = new Git(place.dir);
     const clean = await git.isClean(snapshot.branch, pr?.head);
@@ -166,6 +166,19 @@ export class LocalSessions implements Sessions {
       ...(chosenAt !== undefined && { chosenAt }),
     };
     return { session, ...(account !== undefined && { account }), ...(quotaUntil !== undefined && { quotaUntil }) };
+  }
+
+  /** 只用来显示，取刚读过的记录 */
+  private turnTimes(tool: ToolSession): Record<string, { at: Time; endedAt?: Time }> {
+    const times: Record<string, { at: Time; endedAt?: Time }> = {};
+    let last: { at: Time; endedAt?: Time } | undefined;
+    for (const e of this.transcripts.get(tool.id)?.entries ?? []) {
+      const key = e.type === "message" && e.id !== undefined ? this.keyOf(e.id) : undefined;
+      if (key !== undefined) times[key] = last = { at: e.at };
+      else if (last) last.endedAt = e.at;
+    }
+    if (tool.running && last) delete last.endedAt;
+    return times;
   }
 
   private async entries({ id, version, running }: ToolSession): Promise<Entry[]> {
