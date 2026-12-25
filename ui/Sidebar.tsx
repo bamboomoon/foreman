@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Divider, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
 import appIcon from "../assets/icon.svg";
 import type { Card, Column } from "../shared/board.ts";
@@ -14,62 +14,136 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
   const { settings, board, problems, tool } = state;
   const { machine } = settings;
   const { paused } = machine;
+
   const item = (group?: Column) => {
     const Icon = group ? ICONS[group] : IconInbox;
     const n = cards.filter((c) => !group || c.column === group).length;
+    const active = view.at === "tickets" && view.group === group;
     return (
       <NavLink
-        key={group ?? "all"} component="button" label={group ? GROUPS[group] : "全部"} leftSection={<Icon size={17} stroke={1.7} />}
-        active={view.at === "tickets" && view.group === group} variant="light" py={6} style={{ borderRadius: 7 }}
-        rightSection={group === "attention" && n ? <Badge size="sm" circle color="yellow" autoContrast>{n}</Badge> : <Text size="xs" c="dimmed">{n}</Text>}
+        key={group ?? "all"}
+        component="button"
+        className="side-nav"
+        label={group ? GROUPS[group] : "全部"}
+        leftSection={<Icon size={16} stroke={1.7} />}
+        active={active}
+        variant="subtle"
+        rightSection={group === "attention" && n ? <Badge size="xs" circle color="yellow" autoContrast>{n}</Badge> : <Text size="xs" c="dimmed">{n}</Text>}
         onClick={() => setView({ at: "tickets", ...(group && { group }) })}
       />
     );
   };
-  const note = (repo: string, mode: string) =>
-    problems.some((p) => p.repo === repo) ? "有问题" : mode === "off" ? "停用" : mode === "dry" ? "试跑" : board.projects.find((p) => p.repo === repo)?.paused ? "已暂停" : "";
-  const connected = tool.error !== undefined ? "没连上" : tool.connected ? "已连接" : "正在连接";
+
+  const projectStatus = (repo: string, mode: string): { tone: "ok" | "warn" | "err" | "off"; tip: string } => {
+    if (problems.some((p) => p.repo === repo)) return { tone: "err", tip: "有问题" };
+    if (mode === "off") return { tone: "off", tip: "停用" };
+    if (mode === "dry") return { tone: "warn", tip: "只读试跑" };
+    if (board.projects.find((p) => p.repo === repo)?.paused) return { tone: "warn", tip: "流程已暂停" };
+    return { tone: "ok", tip: "运行中" };
+  };
+
+  const toolTone = tool.error !== undefined ? "err" : tool.connected ? "ok" : "warn";
+  const toolTip = `${TOOLS[settings.tool]}：${tool.error !== undefined ? `没连上（${tool.error}）` : tool.connected ? "已连接" : "正在连接"}`;
+
   return (
     <nav className="side" aria-label="主导航">
       <div className="drag" />
       <Row gap={8} px={10} pb={10} wrap="nowrap">
-        <img src={appIcon} alt="" width={22} height={22} />
-        <Text size="sm" fw={650}>Foreman</Text>
+        <img src={appIcon} alt="" width={20} height={20} />
+        <Text size="sm" fw={700} lts={-0.2}>Foreman</Text>
       </Row>
-      <ScrollArea flex={1} scrollbarSize={6}>
+
+      <ScrollArea flex={1} scrollbarSize={5}>
         <Stack gap={2}>
           {item()}
           {(Object.keys(GROUPS) as Column[]).map(item)}
           {board.jobs.length ? (
-            <NavLink
-              component="button" label="定时任务" leftSection={<IconCalendarClock size={17} stroke={1.7} />} py={6} variant="light" style={{ borderRadius: 7 }}
-              active={view.at === "jobs"} rightSection={<Text size="xs" c="dimmed">{board.jobs.length}</Text>} onClick={() => setView({ at: "jobs" })}
-            />
+            <>
+              <Divider my={6} mx={6} color="var(--line)" />
+              <NavLink
+                component="button"
+                className="side-nav"
+                label="定时任务"
+                leftSection={<IconCalendarClock size={16} stroke={1.7} />}
+                active={view.at === "jobs"}
+                variant="subtle"
+                rightSection={<Text size="xs" c="dimmed">{board.jobs.length}</Text>}
+                onClick={() => setView({ at: "jobs" })}
+              />
+            </>
           ) : null}
-          {machine.projects.length ? <Text size="xs" c="dimmed" px={12} pt={18} pb={4}>项目</Text> : null}
-          {machine.projects.map(({ repo, mode }) => (
-            <NavLink
-              key={repo} component="button" label={shortName(repo)} title={repo} leftSection={<IconFolder size={17} stroke={1.7} />} py={6} variant="light" style={{ borderRadius: 7 }}
-              active={view.at === "project" && view.repo === repo} rightSection={<Text size="xs" c="dimmed">{note(repo, mode)}</Text>} onClick={() => setView({ at: "project", repo })}
-            />
-          ))}
+
+          {machine.projects.length ? <div className="side-section-label">项目</div> : null}
+          {machine.projects.map(({ repo, mode }) => {
+            const st = projectStatus(repo, mode);
+            return (
+              <NavLink
+                key={repo}
+                component="button"
+                className="side-nav"
+                label={shortName(repo)}
+                leftSection={<IconFolder size={16} stroke={1.7} />}
+                active={view.at === "project" && view.repo === repo}
+                variant="subtle"
+                rightSection={
+                  <Tooltip label={`${repo} · ${st.tip}`}>
+                    <span className="dot" data-tone={st.tone} />
+                  </Tooltip>
+                }
+                onClick={() => setView({ at: "project", repo })}
+              />
+            );
+          })}
         </Stack>
       </ScrollArea>
-      <Stack gap={8} px={12} pt={12}>
-        <Row justify="space-between" wrap="nowrap">
-          <div>
-            <Text size="sm" fw={600}>{paused ? "本机已暂停" : `本机 ${board.used}/${machine.total ?? "不限"}`}</Text>
-            <Text size="xs" c={tool.error !== undefined ? "var(--warn)" : "dimmed"}>{`${TOOLS[settings.tool]} ${connected}`}</Text>
-          </div>
+
+      <div className="side-footer">
+        <Row justify="space-between" wrap="nowrap" gap={6}>
+          <Tooltip label={toolTip}>
+            <Row gap={7} wrap="nowrap" style={{ minWidth: 0 }}>
+              <span className="dot" data-tone={toolTone} />
+              <Text size="xs" fw={600} truncate>
+                {paused ? "本机已暂停" : `本机 ${board.used}/${machine.total ?? "∞"}`}
+              </Text>
+            </Row>
+          </Tooltip>
           <Row gap={2} wrap="nowrap">
             <Tooltip label={paused ? "恢复：继续接新单" : "暂停：不接新单，正在跑的会跑完"}>
-              <ActionIcon variant="subtle" color="gray" loading={busy} aria-label={paused ? "恢复本机" : "暂停本机"} onClick={() => void run(() => api.saveSettings({ ...settings, machine: { ...machine, paused: !paused } }))}>{paused ? <IconPlayerPlay size={17} /> : <IconPlayerPause size={17} />}</ActionIcon>
+              <ActionIcon
+                size="sm"
+                variant="subtle"
+                color={paused ? "yellow" : "gray"}
+                loading={busy}
+                aria-label={paused ? "恢复本机" : "暂停本机"}
+                onClick={() => void run(() => api.saveSettings({ ...settings, machine: { ...machine, paused: !paused } }))}
+              >
+                {paused ? <IconPlayerPlay size={15} /> : <IconPlayerPause size={15} />}
+              </ActionIcon>
             </Tooltip>
-            <Tooltip label="设置"><ActionIcon variant={view.at === "settings" ? "light" : "subtle"} color={view.at === "settings" ? "indigo" : "gray"} aria-label="设置" onClick={() => setView({ at: "settings" })}><IconSettings size={17} /></ActionIcon></Tooltip>
+            <Tooltip label="本机设置">
+              <ActionIcon
+                size="sm"
+                variant={view.at === "settings" ? "light" : "subtle"}
+                color={view.at === "settings" ? "indigo" : "gray"}
+                aria-label="设置"
+                onClick={() => setView({ at: "settings" })}
+              >
+                <IconSettings size={15} />
+              </ActionIcon>
+            </Tooltip>
           </Row>
         </Row>
-        {machine.total === null ? null : <Progress size={4} value={(board.used / machine.total) * 100} color={paused ? "gray" : "indigo"} aria-label={`名额用了 ${board.used} 个，共 ${machine.total} 个`} />}
-      </Stack>
+        {machine.total === null ? null : (
+          <Progress
+            mt={8}
+            size={3}
+            radius="xl"
+            value={(board.used / machine.total) * 100}
+            color={paused ? "gray" : "indigo"}
+            aria-label={`名额用了 ${board.used} 个，共 ${machine.total} 个`}
+          />
+        )}
+      </div>
     </nav>
   );
 }

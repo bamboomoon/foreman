@@ -65,13 +65,12 @@ export function App() {
         : project ? <FlowSettings key={project.repo} project={project} state={state} reload={reload} setDirty={setDirty} />
         : view.at === "jobs" ? <Jobs jobs={board.jobs} reload={reload} openProject={(repo) => go({ at: "project", repo })} />
         : !projects.length ? (
-          <main className="page"><Center h="100%"><Stack align="center" maw={380} gap={10}>
-            <img src={appIcon} alt="Foreman" width={64} height={64} />
-            <Text size="xs" fw={600} c="dimmed" lts={1}>FOREMAN</Text>
-            <Title order={2} fz={20}>先添加一个项目</Title>
-            <Text c="dimmed" ta="center" size="sm">选一个已经克隆到这台电脑的代码目录。刚加进来是停用的，设置好再启用。</Text>
-            <Button mt={8} leftSection={<IconFolderPlus size={17} />} loading={busy} disabled={state.broken !== undefined} onClick={() => void addProject()}>选代码目录</Button>
-            {warnings.map((w) => <Alert key={w.text} color="yellow" icon={<IconAlertTriangle />} w="100%">{w.text}</Alert>)}
+          <main className="page"><Center h="100%"><Stack align="center" maw={340} gap={10} className="panel panel-pad">
+            <img src={appIcon} alt="Foreman" width={52} height={52} />
+            <Title order={2} fz={18}>添加首个项目</Title>
+            <Text c="dimmed" ta="center" size="xs">选择本地已克隆的代码目录，默认停用，配置后再启用。</Text>
+            <Button mt={6} size="sm" leftSection={<IconFolderPlus size={16} />} loading={busy} disabled={state.broken !== undefined} onClick={() => void addProject()}>选代码目录</Button>
+            {warnings.map((w) => <Alert key={w.text} color="yellow" icon={<IconAlertTriangle size={16} />} w="100%">{w.text}</Alert>)}
           </Stack></Center></main>
         ) : (
           <>

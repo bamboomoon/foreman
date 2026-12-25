@@ -1,10 +1,11 @@
-import { ActionIcon, Alert, Button, Center, Collapse, Group as Row, Menu, Modal, ScrollArea, Select, Stack, Stepper, Text, Textarea, Timeline, Title, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Alert, Button, Center, Collapse, Group as Row, Menu, Modal, ScrollArea, Select, Stack, Stepper, Text, Textarea, Timeline, Title, Tooltip, UnstyledButton } from "@mantine/core";
 import { IconAlertTriangle, IconBrandGithub, IconCheck, IconChevronRight, IconCode, IconDots, IconExternalLink, IconFlag, IconGitMerge, IconInfoCircle, IconLoader2, IconMessageQuestion, IconPlayerPlay, IconRotateClockwise, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import { STAGES, type Card, type Command, type TicketEvent } from "../shared/board.ts";
 import { whenText } from "../shared/format.ts";
 import { api, openSession, openUrl, useAction } from "./api.ts";
 import { ACTIONS } from "./model.ts";
+import { InfoTip, Panel, Setting } from "./parts.tsx";
 
 const LOOK: Record<TicketEvent["kind"], { icon: typeof IconCheck; color: string }> = {
   claim: { icon: IconPlayerPlay, color: "gray" },
@@ -21,72 +22,147 @@ const LOOK: Record<TicketEvent["kind"], { icon: typeof IconCheck; color: string 
 export function TicketDetail({ card, tool, total, reload }: { card: Card | undefined; tool: string; total: number | undefined; reload(): Promise<void> }) {
   const [asking, setAsking] = useState<Command>();
   const { busy, run } = useAction();
-  if (!card) return <main className="page"><div className="drag" /><Center flex={1}><Text c="dimmed">选一张单子看详情</Text></Center></main>;
+  if (!card) return <main className="page"><div className="drag" /><Center flex={1}><Text size="sm" c="dimmed">选择一张单子</Text></Center></main>;
   const { repo, ref, column, stages, events, pr, machine, hints, plan, writers } = card;
   const at = stages.findIndex((s) => s.state !== "done");
   const send = (command: Command) => run(async () => { await api.command(repo, ref, command); await reload(); }, "已经执行");
   // 待处理时，“继续”在答复框里
   const menu = card.commands.filter((c) => c !== "continue" || column === "done");
   const session = (events.find((e) => e.kind === "running") ?? events.find((e) => e.session))?.session;
+  const queueHint = card.step.startsWith("等名额")
+    ? `${total === undefined ? "" : `本机并发上限 ${total} 张，`}有空位会自动开始`
+    : card.step.startsWith("等")
+      ? "前置单完成后自动开始，新分支会包含其提交"
+      : "在 Issue 里改好后会自动继续";
+
   return (
     <main className="page">
-      <div className="drag" style={{ height: 16 }} />
-      <Row px={32} justify="space-between" wrap="nowrap" align="flex-start">
-        <div className="text">
-          <Text size="sm" c="dimmed">{[`${repo} #${card.number}`, ...(pr ? [`PR #${pr.number}`] : []), ...(machine ? [machine.mine ? "本机" : machine.name] : [])].join(" · ")}</Text>
-          <Title order={2} fz={22} lh={1.35}>{card.title}</Title>
-        </div>
-        <Row gap={6} wrap="nowrap">
-          {session ? <Button variant="default" size="xs" leftSection={<IconExternalLink size={15} />} onClick={() => openSession(session)}>打开会话</Button> : null}
-          <ActionIcon variant="default" size={30} aria-label="在 GitHub 查看" onClick={() => openUrl(pr?.url ?? card.url)}><IconBrandGithub size={16} /></ActionIcon>
-          {menu.length ? (
-            <Menu position="bottom-end" withinPortal>
-              <Menu.Target><ActionIcon variant="default" size={30} aria-label="更多操作" loading={busy}><IconDots size={16} /></ActionIcon></Menu.Target>
-              <Menu.Dropdown>{menu.map((c) => <Menu.Item key={c} color={ACTIONS[c].danger ? "red" : undefined} onClick={() => (ACTIONS[c].confirm ? setAsking(c) : void send(c))}>{ACTIONS[c].label}</Menu.Item>)}</Menu.Dropdown>
-            </Menu>
-          ) : null}
+      <header className="page-header">
+        <div className="drag" style={{ height: 10 }} />
+        <Row justify="space-between" wrap="nowrap" align="center" gap={16}>
+          <div className="text" style={{ minWidth: 0 }}>
+            <Text size="xs" c="dimmed" mb={2}>
+              {[`${repo} #${card.number}`, ...(pr ? [`PR #${pr.number}`] : []), ...(machine ? [machine.mine ? "本机" : machine.name] : [])].join(" · ")}
+            </Text>
+            <Title order={2} fz={19} lh={1.3} lineClamp={1}>{card.title}</Title>
+          </div>
+          <Row gap={6} wrap="nowrap" style={{ flex: "none" }}>
+            {session ? (
+              <Tooltip label={`在 ${tool} 中打开会话`}>
+                <Button variant="default" size="xs" leftSection={<IconExternalLink size={14} />} onClick={() => openSession(session)}>打开会话</Button>
+              </Tooltip>
+            ) : null}
+            <Tooltip label={pr ? `在 GitHub 查看 PR #${pr.number}` : "在 GitHub 查看 Issue"}>
+              <ActionIcon variant="default" size={30} aria-label="在 GitHub 查看" onClick={() => openUrl(pr?.url ?? card.url)}><IconBrandGithub size={16} /></ActionIcon>
+            </Tooltip>
+            {menu.length ? (
+              <Menu position="bottom-end" withinPortal>
+                <Menu.Target>
+                  <Tooltip label="更多操作">
+                    <ActionIcon variant="default" size={30} aria-label="更多操作" loading={busy}><IconDots size={16} /></ActionIcon>
+                  </Tooltip>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  {menu.map((c) => (
+                    <Menu.Item key={c} color={ACTIONS[c].danger ? "red" : undefined} onClick={() => (ACTIONS[c].confirm ? setAsking(c) : void send(c))}>
+                      {ACTIONS[c].label}
+                    </Menu.Item>
+                  ))}
+                </Menu.Dropdown>
+              </Menu>
+            ) : null}
+          </Row>
         </Row>
-      </Row>
+      </header>
 
-      <ScrollArea flex={1} scrollbarSize={8} mt={20}>
-        <Stack gap={24} px={32} pb={32} maw={860}>
-          {plan ? <Alert color="blue" icon={<IconInfoCircle />} title="只读试跑">{`启用后会：${plan}`}</Alert> : null}
-          {column === "queued" ? (
-            <Alert color="gray" title={card.step}>{card.step.startsWith("等名额") ? `${total === undefined ? "" : `本机同时最多做 ${total} 张单，`}有空名额就会自动开始。` : card.step.startsWith("等") ? "做完后自动开始，新分支会包含它的提交。" : "在 Issue 里改好后会自动继续。"}</Alert>
-          ) : (
-            <Stepper active={at < 0 ? stages.length : at} size="xs" iconSize={26} color="teal" completedIcon={<IconCheck size={15} />}>
-              {stages.map((s, i) => (
-                <Stepper.Step
-                  key={i} label={STAGES[i]} description={s.note || undefined} allowStepSelect={false}
-                  {...(s.state === "stopped" && { color: "yellow", icon: <IconAlertTriangle size={15} /> })}
-                  {...(s.state === "now" && i < 3 && { color: "indigo", loading: true })}
-                />
-              ))}
-            </Stepper>
-          )}
-          {column === "attention" ? <Answer card={card} reload={reload} /> : null}
-          {column === "done" ? (
-            <Alert color={hints.length ? "yellow" : "teal"} icon={<IconGitMerge />} title={hints.length ? hints.join("，") : "现在就能合并"}>
-              <Row justify="space-between"><Text size="sm">Foreman 不会替你合并。</Text>{pr ? <Button size="xs" color="teal" variant={hints.length ? "light" : "filled"} onClick={() => openUrl(pr.url)}>{hints.length ? "查看 PR" : "去合并"}</Button> : null}</Row>
+      <ScrollArea flex={1} scrollbarSize={7}>
+        <Stack gap={16} p="20px 28px 32px" maw={860}>
+          {plan ? (
+            <Alert color="blue" radius="md" icon={<IconInfoCircle size={17} />} title="只读试跑">
+              {`启用后会：${plan}`}
             </Alert>
-          ) : hints.length ? <Alert color="yellow" icon={<IconAlertTriangle />}>{hints.join("，")}</Alert> : null}
-          {writers.length ? (
-            <Select
-              label="接着改会回到哪个会话" description="改选后又有人用过别的会话，就跟着最近用的走" allowDeselect={false} disabled={busy} maw={420}
-              data={writers.map((w) => ({ value: w.id, label: `${w.title}（${w.model}）` }))} value={writers.find((w) => w.current)?.id ?? null}
-              onChange={(id) => { if (id) void run(async () => { await api.choose(repo, ref, id); await reload(); }); }}
-            />
           ) : null}
+
+          <Panel padded>
+            {column === "queued" ? (
+              <Row justify="space-between" wrap="nowrap">
+                <Row gap={8}>
+                  <Text size="sm" fw={600}>{card.step}</Text>
+                  <InfoTip label={queueHint} />
+                </Row>
+                <Text size="xs" c="dimmed">排队中</Text>
+              </Row>
+            ) : (
+              <Stepper active={at < 0 ? stages.length : at} size="xs" iconSize={24} color="teal" completedIcon={<IconCheck size={14} />}>
+                {stages.map((s, i) => (
+                  <Stepper.Step
+                    key={i}
+                    label={STAGES[i]}
+                    description={s.note || undefined}
+                    allowStepSelect={false}
+                    {...(s.state === "stopped" && { color: "yellow", icon: <IconAlertTriangle size={14} /> })}
+                    {...(s.state === "now" && i < 3 && { color: "indigo", loading: true })}
+                  />
+                ))}
+              </Stepper>
+            )}
+          </Panel>
+
+          {column === "attention" ? <Answer card={card} reload={reload} /> : null}
+
+          {column === "done" ? (
+            <Alert
+              color={hints.length ? "yellow" : "teal"}
+              radius="md"
+              icon={<IconGitMerge size={17} />}
+              title={hints.length ? hints.join("，") : "可以合并"}
+            >
+              <Row justify="space-between" align="center" mt={2}>
+                <Row gap={6}>
+                  <Text size="xs" c="dimmed">需手动合并</Text>
+                  <InfoTip label="Foreman 不会自动合并 PR，请在 GitHub 确认并合并。" />
+                </Row>
+                {pr ? (
+                  <Button size="xs" color="teal" variant={hints.length ? "light" : "filled"} onClick={() => openUrl(pr.url)}>
+                    {hints.length ? "查看 PR" : "去合并"}
+                  </Button>
+                ) : null}
+              </Row>
+            </Alert>
+          ) : hints.length ? (
+            <Alert color="yellow" radius="md" icon={<IconAlertTriangle size={17} />}>{hints.join("，")}</Alert>
+          ) : null}
+
+          {writers.length ? (
+            <Panel>
+              <Setting label="后续修改会话" hint="改选后如果又有人用过别的会话，就跟着最近用的走">
+                <Select
+                  aria-label="接着改会回到哪个会话"
+                  size="sm"
+                  w={260}
+                  allowDeselect={false}
+                  disabled={busy}
+                  data={writers.map((w) => ({ value: w.id, label: `${w.title}（${w.model}）` }))}
+                  value={writers.find((w) => w.current)?.id ?? null}
+                  onChange={(id) => { if (id) void run(async () => { await api.choose(repo, ref, id); await reload(); }); }}
+                />
+              </Setting>
+            </Panel>
+          ) : null}
+
           {events.length ? (
-            <div>
-              <Text fw={600} mb={14}>过程</Text>
-              <Timeline active={events.length} bulletSize={24} lineWidth={1.5}>
+            <Panel title="过程" padded>
+              <Timeline active={events.length} bulletSize={22} lineWidth={1.5}>
                 {events.map((e, i) => {
                   const { icon: Icon, color } = LOOK[e.kind];
-                  return <Timeline.Item key={`${events.length - i}`} color={color} bullet={<Icon size={13} />} title={<EventTitle event={e} />}><EventBody event={e} tool={tool} /></Timeline.Item>;
+                  return (
+                    <Timeline.Item key={`${events.length - i}`} color={color} bullet={<Icon size={12} />} title={<EventTitle event={e} />}>
+                      <EventBody event={e} tool={tool} />
+                    </Timeline.Item>
+                  );
                 })}
               </Timeline>
-            </div>
+            </Panel>
           ) : null}
         </Stack>
       </ScrollArea>
@@ -109,45 +185,70 @@ function Answer({ card: { repo, ref, step, todo, report, pr, commands, plan, mac
   const send = () => { if (text.trim()) void run(async () => { await api.answer(repo, ref, text); setText(""); await reload(); }, "已答复，单子继续"); };
   return (
     <section className="ask" aria-label="需要你决定">
-      <Text fw={600} c="var(--warn)" size="sm">{step}</Text>
-      {report ? <Text className="text report" mt={6} mb={12}>{report}</Text> : <Text className="text" mt={4} mb={12}>{[todo, ...(machine && !machine.mine ? [`完整说明在 ${pr ? "PR" : "Issue"} 的评论里`] : [])].filter(Boolean).join("。")}</Text>}
+      <Row gap={6} mb={6}>
+        <Text fw={650} c="var(--warn)" size="sm">{step}</Text>
+        {can ? <InfoTip label={`答复会用你的 GitHub 账号评论到 ${pr ? "PR" : "Issue"} 上（⌘/Ctrl + Enter 提交）`} /> : null}
+      </Row>
+      {report ? (
+        <Text size="sm" className="text report" mb={12}>{report}</Text>
+      ) : (
+        <Text size="sm" className="text" mb={12}>
+          {[todo, ...(machine && !machine.mine ? [`完整说明见 ${pr ? "PR" : "Issue"} 评论`] : [])].filter(Boolean).join("。")}
+        </Text>
+      )}
       {can ? (
         <>
           <Textarea
-            aria-label="你的答复" placeholder={todo ?? "写下你的决定"} autosize minRows={2} maxRows={8} value={text} onChange={(e) => setText(e.currentTarget.value)}
+            aria-label="你的答复"
+            placeholder={todo ?? "写下你的决定…"}
+            autosize
+            minRows={2}
+            maxRows={8}
+            value={text}
+            onChange={(e) => setText(e.currentTarget.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) send(); }}
           />
-          <Row justify="space-between" mt={10}>
-            <Text size="xs" c="dimmed">{`会用你的 GitHub 账号评论到 ${pr ? "PR" : "Issue"} 上`}</Text>
-            <Row gap={8}>
-              <Button size="xs" variant="subtle" color="gray" disabled={busy} onClick={() => void run(async () => { await api.command(repo, ref, "continue"); await reload(); }, "单子继续")}>不答复，直接继续</Button>
-              <Button size="xs" disabled={!text.trim()} loading={busy} onClick={send}>答复并继续</Button>
-            </Row>
+          <Row justify="flex-end" gap={8} mt={10}>
+            <Tooltip label="不发评论，直接让流程继续">
+              <Button size="xs" variant="subtle" color="gray" disabled={busy} onClick={() => void run(async () => { await api.command(repo, ref, "continue"); await reload(); }, "单子继续")}>
+                直接继续
+              </Button>
+            </Tooltip>
+            <Button size="xs" disabled={!text.trim()} loading={busy} onClick={send}>答复并继续</Button>
           </Row>
         </>
-      ) : plan === undefined && commands.length ? <Text size="sm" c="dimmed">已经让它继续了，等下一轮开始。</Text> : <Text size="sm" c="dimmed">只读试跑时不能操作。</Text>}
+      ) : plan === undefined && commands.length ? (
+        <Text size="xs" c="dimmed">已继续，等待下一轮开始</Text>
+      ) : (
+        <Text size="xs" c="dimmed">只读试跑不可操作</Text>
+      )}
     </section>
   );
 }
 
 const EventTitle = ({ event: { title, at } }: { event: TicketEvent }) => (
-  <Row justify="space-between" wrap="nowrap"><Text size="sm" fw={600}>{title}</Text>{at === undefined ? null : <Text size="xs" c="dimmed">{whenText(at, Date.now())}</Text>}</Row>
+  <Row justify="space-between" wrap="nowrap">
+    <Text size="sm" fw={600}>{title}</Text>
+    {at === undefined ? null : <Text size="xs" c="dimmed">{whenText(at, Date.now())}</Text>}
+  </Row>
 );
 
 function EventBody({ event: { text, report, session }, tool }: { event: TicketEvent; tool: string }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Text size="sm" c="dimmed" className="text">{text}</Text>
-      <Row gap={14} mt={2}>
-        {report ? (
-          <UnstyledButton aria-expanded={open} onClick={() => setOpen(!open)}>
-            <Row gap={2}><IconChevronRight size={14} style={{ transform: open ? "rotate(90deg)" : undefined }} /><Text size="xs">{open ? "收起" : "看完整回复"}</Text></Row>
-          </UnstyledButton>
-        ) : null}
-        {session ? <UnstyledButton onClick={() => openSession(session)}><Text size="xs">{`在 ${tool} 中打开`}</Text></UnstyledButton> : null}
-      </Row>
-      {report ? <Collapse expanded={open}><Text size="sm" className="text report" mt={6} p={12} style={{ background: "var(--list)", borderRadius: 8 }}>{report}</Text></Collapse> : null}
+      <Text size="xs" c="dimmed" className="text" mt={2}>{text}</Text>
+      {report || session ? (
+        <Row gap={12} mt={4}>
+          {report ? (
+            <UnstyledButton aria-expanded={open} onClick={() => setOpen(!open)}>
+              <Row gap={2}><IconChevronRight size={13} style={{ transform: open ? "rotate(90deg)" : undefined, transition: "transform 140ms ease" }} /><Text size="xs" c="dimmed">{open ? "收起" : "完整回复"}</Text></Row>
+            </UnstyledButton>
+          ) : null}
+          {session ? <UnstyledButton onClick={() => openSession(session)}><Text size="xs" c="dimmed">{`在 ${tool} 中打开`}</Text></UnstyledButton> : null}
+        </Row>
+      ) : null}
+      {report ? <Collapse expanded={open}><Text size="xs" className="text report code-block" mt={6}>{report}</Text></Collapse> : null}
     </>
   );
 }
