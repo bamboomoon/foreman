@@ -125,7 +125,7 @@ try {
   await step("本机没有的模型标出来", async () => {
     await click("web", "nav button");
     await click("审核", "[role=tab]");
-    await until(`[...document.querySelectorAll("input")].some((i) => i.value === "x（本机没有）")`, "没标出来");
+    await until(`[...document.querySelectorAll("input")].some((i) => i.value === "gone/x（本机没有）")`, "没标出来");
   });
   await step("改模型并保存", async () => {
     await click("开发", "[role=tab]");

@@ -62,6 +62,14 @@ type Message = z.infer<typeof messageSchema>;
 /** 正常说完；被停掉、断掉的没有这个值 */
 const NORMAL_END = new Set(["end_turn", "stop"]);
 const REQUEST_TIMEOUT = 60_000;
+/** Alma 的 ACP 提供方带 -acp 后缀，对外统一成 Foreman 默认设置里的名字 */
+const PROVIDER_ALIASES: Record<string, string> = { "antigravity-acp": "antigravity" };
+const publicProvider = (id: string) => PROVIDER_ALIASES[id] ?? id;
+const formatModel = (raw: string | null) => {
+  if (!raw) return "默认";
+  const at = raw.indexOf(":");
+  return at < 0 ? raw : `${publicProvider(raw.slice(0, at))}/${raw.slice(at + 1)}`;
+};
 
 export interface AlmaOptions {
   /** 如 http://127.0.0.1:23001 */
@@ -85,11 +93,14 @@ export class AlmaTool implements Tool {
 
   async models(): Promise<Provider[]> {
     const { data } = modelsSchema.parse(await this.request("GET", "/api/models"));
+    const rawIds = new Set(data.map((m) => m.providerId));
     const providers = new Map<string, Provider>();
     for (const m of data) {
-      const provider = providers.get(m.providerId) ?? { value: m.providerId, label: m.providerName ?? m.providerId, state: "ready", models: [], modes: [] };
-      providers.set(m.providerId, provider);
-      provider.models.push({ value: m.id, label: m.name ?? m.id, preferred: false, thinking: (m.capabilities?.reasoningLevels ?? []).map((value) => ({ value, label: value })) });
+      const alias = PROVIDER_ALIASES[m.providerId];
+      const value = alias && !rawIds.has(alias) ? alias : m.providerId;
+      const provider = providers.get(value) ?? { value, label: m.providerName ?? value, state: "ready", models: [], modes: [] };
+      providers.set(value, provider);
+      provider.models.push({ value: m.id, label: m.name ?? m.id, preferred: false, thinking: (m.capabilities?.reasoningLevels ?? []).map((level) => ({ value: level, label: level })) });
     }
     return [...providers.values()];
   }
@@ -159,7 +170,7 @@ export class AlmaTool implements Tool {
       return {
         id: t.id,
         title: t.title,
-        model: (t.model ?? "默认").replace(":", "/"),
+        model: formatModel(t.model),
         // 后台命令没跑完时，Alma 自己就算运行中
         running: status.busy,
         createdAt: Date.parse(t.createdAt),
@@ -223,7 +234,7 @@ export class AlmaTool implements Tool {
   /** 模型或档位不对时 Alma 不报错，会悄悄换一个，所以先核对 */
   private async model({ model, thinking }: Agent): Promise<string> {
     const { data } = modelsSchema.parse(await this.request("GET", "/api/models"));
-    const found = data.find((m) => `${m.providerId}/${m.id}` === model);
+    const found = data.find((m) => `${m.providerId}/${m.id}` === model) ?? data.find((m) => `${publicProvider(m.providerId)}/${m.id}` === model);
     if (!found) throw new Error(`Alma 里没有模型 ${model}`);
     const levels = found.capabilities?.reasoningLevels;
     if (thinking && levels && !levels.includes(thinking)) throw new Error(`Alma 里的 ${model} 没有 ${thinking} 这个思考档位`);

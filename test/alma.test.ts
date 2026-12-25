@@ -82,7 +82,14 @@ class FakeAlma {
   private handle(method: string, path: string, body: Record<string, any>): { status: number; data: unknown } {
     const ok = (data: unknown) => ({ status: 200, data });
     const [, , kind, id, ...rest] = path.split("/");
-    if (kind === "models") return ok({ data: [{ providerId: "claude", id: "opus", capabilities: { reasoningLevels: ["low", "high"] } }] });
+    if (kind === "models") {
+      return ok({
+        data: [
+          { providerId: "claude", id: "opus", capabilities: { reasoningLevels: ["low", "high"] } },
+          { providerId: "antigravity-acp", providerName: "Antigravity CLI (ACP)", id: "gemini-4-neon", name: "Gemini Neon", capabilities: { reasoningLevels: ["low", "high"] } },
+        ],
+      });
+    }
     if (kind === "workspaces") {
       const own = this.workspaces.find((w) => w.id === id);
       const add = (extra: object) => {
@@ -174,9 +181,20 @@ describe("Alma 适配器", () => {
   });
 
   it("列出模型和思考档位", async () => {
-    const [provider] = await tool.models();
-    assert.equal(provider!.value, "claude");
-    assert.deepEqual(provider!.models.map((m) => [m.value, m.thinking.map((t) => t.value)]), [["opus", ["low", "high"]]]);
+    const [claude, agy] = await tool.models();
+    assert.equal(claude!.value, "claude");
+    assert.deepEqual(claude!.models.map((m) => [m.value, m.thinking.map((t) => t.value)]), [["opus", ["low", "high"]]]);
+    assert.equal(agy!.value, "antigravity");
+    assert.deepEqual(agy!.models.map((m) => [m.value, m.label]), [["gemini-4-neon", "Gemini Neon"]]);
+  });
+  it("antigravity 别名映射到 Alma 的 antigravity-acp，并兼容原名", async () => {
+    const id = await start("k-alias", "antigravity/gemini-4-neon", "high");
+    assert.equal(alma.threads.at(-1)!.model, "antigravity-acp:gemini-4-neon");
+    const [session] = await tool.sessions("w");
+    assert.equal(session!.id, id);
+    assert.equal(session!.model, "antigravity/gemini-4-neon");
+    await start("k-raw", "antigravity-acp/gemini-4-neon", "low");
+    assert.equal(alma.threads.at(-1)!.model, "antigravity-acp:gemini-4-neon");
   });
   it("工作树从指定的起点开始，重复建返回原来的", async () => {
     const place = await tool.open(request());
