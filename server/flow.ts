@@ -617,3 +617,9 @@ function timeoutOf(session: Session, { dev, rework, reviewers }: FlowSettings["t
   if (session.reviewer !== undefined) return reviewers[session.reviewer] ?? dev;
   return session.turns.at(-1)?.key.split("/")[2] === "rework" ? rework : dev;
 }
+
+/** 从派活的 key 认出会话的角色，和 reviewKey 对应：issue:7/1/review/0/<head>/first/<审核者>/0 */
+export function roleOf(key: string): Pick<Session, "role" | "reviewer" | "head"> {
+  const [, , step, , head, , reviewer] = key.split("/");
+  return step === "review" && head !== undefined && reviewer !== undefined ? { role: "review", reviewer, head } : { role: "writer" };
+}

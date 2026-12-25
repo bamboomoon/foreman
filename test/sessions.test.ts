@@ -1,0 +1,284 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import type { Snapshot } from "../server/forge/forge.ts";
+import type { Agent } from "../server/model.ts";
+import { Records } from "../server/records.ts";
+import { LocalSessions } from "../server/sessions/local.ts";
+import type { Launch, RunMark } from "../server/sessions/sessions.ts";
+import type { Entry } from "../server/sessions/transcript.ts";
+import type { Place, PlaceRequest, Tool, ToolSession } from "../server/tools/tool.ts";
+
+const sh = (dir: string, ...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+const AGENT: Agent = { model: "claude/opus", account: "claude" };
+
+/** 假的编程工具：工作树是真的，会话是假的，也不替程序去重 */
+class FakeTool implements Tool {
+  readonly root: string;
+  readonly open_: (Place & { repo: string })[] = [];
+  readonly list: (ToolSession & { place: string; log: Entry[] })[] = [];
+  /** 会话开出来了，但答复丢了 */
+  loseReply = false;
+  /** 不听话，检出别的分支 */
+  wrongBranch = false;
+  /** 不听话，从别的提交开始 */
+  wrongStart: string | undefined;
+  constructor(root: string) {
+    this.root = root;
+  }
+  async places() {
+    return this.open_.map(({ id, dir }) => ({ id, dir }));
+  }
+  async open({ repoDir, branch, from }: PlaceRequest) {
+    const id = `w${this.open_.length + 1}`;
+    const dir = join(this.root, id);
+    if (this.wrongBranch) sh(repoDir, "worktree", "add", "-b", "other", dir, "origin/main");
+    else if (from) sh(repoDir, "worktree", "add", "--no-track", "-b", branch, dir, this.wrongStart ?? from);
+    else sh(repoDir, "worktree", "add", dir, branch);
+    this.open_.push({ id, dir, repo: repoDir });
+    return { id, dir };
+  }
+  async archive(place: string) {
+    const [found] = this.open_.splice(this.open_.findIndex((p) => p.id === place), 1);
+    sh(found!.repo, "worktree", "remove", found!.dir);
+  }
+  async sessions(place: string) {
+    return this.list.filter((s) => s.place === place).map(({ place: _place, log: _log, ...s }) => ({ ...s }));
+  }
+  async entries(session: string) {
+    return [...this.get(session).log];
+  }
+  async start(place: string, { id, agent, title }: { id: string; agent: Agent; title: string }) {
+    const session = this.add(place, title, agent.model);
+    this.message(session, id);
+    if (this.loseReply) throw new Error("没等到答复");
+    return session;
+  }
+  async send(session: string, id: string) {
+    this.message(session, id);
+    if (this.loseReply) throw new Error("没等到答复");
+  }
+  async stop(session: string) {
+    this.get(session).running = false;
+  }
+
+  get(session: string) {
+    return this.list.find((s) => s.id === session)!;
+  }
+  add(place: string, title = "人开的", model = "x") {
+    const id = `s${this.list.length + 1}`;
+    this.list.push({ id, place, title, model, running: false, createdAt: Date.now(), updatedAt: Date.now(), version: "0", log: [] });
+    return id;
+  }
+  message(session: string, id: string) {
+    this.get(session).log.push({ at: Date.now(), type: "message", id });
+    this.get(session).running = true;
+  }
+  reply(session: string, text: string) {
+    const s = this.get(session);
+    s.log.push({ at: Date.now(), type: "reply", text });
+    s.running = false;
+    s.version += "1";
+  }
+}
+
+let root: string;
+let repo: string;
+let tool: FakeTool;
+const logs: string[] = [];
+const dataDir = () => join(root, "data");
+const sessions = () => new LocalSessions(tool, new Records(dataDir(), (m) => logs.push(m)), { repo: "o/r", trunk: "main", dir: repo });
+const snapshot = (n = 1, extra: Partial<Snapshot> = {}): Snapshot => ({
+  task: { ref: `issue:${n}`, project: "o/r", claims: [{ id: 1, machine: "m", round: 1, since: 0, fresh: true }], journal: [], notes: {} } as unknown as Snapshot["task"],
+  title: "登录", url: "", branch: `auto/issue-${n}`, upstream: [], ...extra,
+});
+const dev = (key = "issue:1/1/dev/0/0", extra: Partial<Launch> = {}): Launch => ({ key, role: "writer", agent: AGENT, title: "开发", text: "做", ...extra });
+const push = (branch: string, file: string) => {
+  sh(repo, "checkout", "-q", "-B", branch, "origin/main");
+  writeFileSync(join(repo, file), file);
+  sh(repo, "add", "-A");
+  sh(repo, "commit", "-m", file);
+  sh(repo, "push", "origin", branch);
+  const head = sh(repo, "rev-parse", "HEAD");
+  sh(repo, "checkout", "-q", "main");
+  return head;
+};
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "foreman-sessions-"));
+  repo = join(root, "repo");
+  sh(root, "init", "--bare", "-b", "main", "origin.git");
+  sh(root, "clone", "origin.git", "repo");
+  sh(repo, "config", "user.name", "t");
+  sh(repo, "config", "user.email", "t@example.invalid");
+  sh(repo, "checkout", "-B", "main");
+  writeFileSync(join(repo, "a.txt"), "1");
+  sh(repo, "add", "-A");
+  sh(repo, "commit", "-m", "1");
+  sh(repo, "push", "origin", "main");
+  tool = new FakeTool(root);
+  logs.length = 0;
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const begun = async () => {
+  const s = sessions();
+  await s.refresh();
+  await s.prepareBase(snapshot());
+  await s.start(snapshot(), dev());
+  return s;
+};
+
+describe("本机会话", () => {
+  it("建工作区、开会话、读出结果", async () => {
+    const s = await begun();
+    assert.deepEqual(await s.refs(), ["issue:1"]);
+    let { local, base } = await s.read(snapshot());
+    assert.deepEqual(local.workspace, { clean: true, base: "ready" });
+    assert.deepEqual(base, { target: "main", unmerged: [] });
+    assert.equal(local.sessions[0]!.state, "running");
+    assert.deepEqual(local.sessions[0]!.turns, [{ key: "issue:1/1/dev/0/0" }]);
+    tool.reply("s1", '好\n{"result":"finished"}');
+    ({ local } = await s.read(snapshot()));
+    assert.equal(local.sessions[0]!.state, "ended");
+    assert.deepEqual(local.sessions[0]!.turns[0]!.outcome, { kind: "finished" });
+  });
+
+  it("审核会话的角色、审核者和待审提交都认得出", async () => {
+    const s = await begun();
+    const head = sh(tool.open_[0]!.dir, "rev-parse", "HEAD");
+    await s.start(snapshot(), dev(`issue:1/1/review/0/${head}/first/carbon/0`, { role: "review", reviewer: "carbon", head }));
+    const review = (await s.read(snapshot())).local.sessions[1]!;
+    assert.deepEqual([review.role, review.reviewer, review.head], ["review", "carbon", head]);
+    await assert.rejects(s.start(snapshot(), dev("issue:1/1/review/0/x/first/b/0", { head: "0".repeat(40) })), /待审提交/);
+  });
+
+  it("会话开出来却没等到答复，再派同一件活不会开第二个", async () => {
+    const s = sessions();
+    await s.refresh();
+    await s.prepareBase(snapshot());
+    tool.loseReply = true;
+    await assert.rejects(s.start(snapshot(), dev()));
+    tool.loseReply = false;
+    await sessions().start(snapshot(), dev());
+    assert.equal(tool.list.length, 1);
+  });
+
+  it("消息发出去却没等到答复，再发同一条不会重复", async () => {
+    const s = await begun();
+    tool.reply("s1", "好");
+    tool.loseReply = true;
+    await assert.rejects(s.send(snapshot(), "s1", "issue:1/1/rework/0/0/0", "改"));
+    tool.loseReply = false;
+    await sessions().send(snapshot(), "s1", "issue:1/1/rework/0/0/0", "改");
+    assert.equal(tool.get("s1").log.filter((e) => e.type === "message").length, 2);
+  });
+
+  it("本机记录丢了，能认回工作区和会话，人开的不碰", async () => {
+    await begun();
+    const [place] = tool.open_;
+    const head = sh(place!.dir, "rev-parse", "HEAD");
+    await sessions().start(snapshot(), dev(`issue:1/1/review/0/${head}/first/carbon/0`, { role: "review", reviewer: "carbon", head }));
+    // 人在自己的工作区里检出了另一张单的分支
+    const mine = await tool.open({ key: "", repoDir: repo, branch: "auto/issue-2", from: "origin/main", title: "" });
+    tool.message(tool.add(mine.id), "app-1");
+    rmSync(dataDir(), { recursive: true });
+
+    const s = sessions();
+    await s.refresh();
+    assert.deepEqual(await s.refs(), ["issue:1"]);
+    assert.deepEqual((await s.read(snapshot())).local.sessions.map((x) => [x.role, x.reviewer]), [["writer", undefined], ["review", "carbon"]]);
+    assert.equal((await s.read(snapshot(2))).local.workspace, undefined);
+  });
+
+  it("记录文件坏了就改名留着，重新认", async () => {
+    await begun();
+    writeFileSync(join(dataDir(), "records.json"), "{坏");
+    const s = sessions();
+    await s.refresh();
+    assert.deepEqual(await s.refs(), ["issue:1"]);
+    assert.equal(readFileSync(join(dataDir(), "records.json.bad"), "utf8"), "{坏");
+    assert.equal(logs.length, 1);
+  });
+
+  it("工具给错分支或起点就不开工", async () => {
+    const s = sessions();
+    await s.refresh();
+    tool.wrongBranch = true;
+    await assert.rejects(s.prepareBase(snapshot()), /应该是 auto\/issue-1/);
+    assert.equal((await s.read(snapshot())).local.workspace, undefined);
+    tool.wrongBranch = false;
+    tool.wrongStart = sh(repo, "rev-parse", "origin/main");
+    const commit = push("auto/issue-9", "b.txt");
+    await s.refresh();
+    await assert.rejects(s.prepareBase(snapshot(2, { upstream: [{ number: 9, branch: "auto/issue-9", commit }] })), /不是从 auto\/issue-9/);
+  });
+
+  it("从前置分支开工，前置的提交在里面", async () => {
+    const commit = push("auto/issue-9", "b.txt");
+    const s = sessions();
+    await s.refresh();
+    await s.prepareBase(snapshot(1, { upstream: [{ number: 9, branch: "auto/issue-9", commit }] }));
+    assert.deepEqual((await s.read(snapshot())).base, { target: "auto/issue-9", unmerged: [] });
+    assert.ok(existsSync(join(tool.open_[0]!.dir, "b.txt")));
+  });
+
+  it("停掉算崩溃，再派新活后那次停止不算；作废的结论也算崩溃", async () => {
+    const s = await begun();
+    await s.stop("s1");
+    let [session] = (await s.read(snapshot())).local.sessions;
+    assert.ok(session!.stopRequestedAt);
+    assert.equal(session!.turns[0]!.outcome!.kind, "crashed");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await s.send(snapshot(), "s1", "issue:1/1/dev/0/1", "继续");
+    [session] = (await s.read(snapshot())).local.sessions;
+    assert.equal(session!.stopRequestedAt, undefined);
+    tool.reply("s1", '{"result":"finished"}');
+    await s.discard(snapshot(), ["s1"], sh(tool.open_[0]!.dir, "rev-parse", "HEAD"));
+    assert.equal((await s.read(snapshot())).local.sessions[0]!.turns.at(-1)!.outcome!.kind, "crashed");
+  });
+
+  it("额度记在派活时的账号上", async () => {
+    const s = await begun();
+    tool.reply("s1", "Usage limit reached");
+    const { local, quota } = await s.read(snapshot());
+    assert.equal(local.sessions[0]!.state, "quota");
+    assert.deepEqual(Object.keys(quota), ["claude"]);
+  });
+
+  it("归档后忘掉这张单；有未提交内容时归档失败，记录还在", async () => {
+    const s = await begun();
+    const { dir } = tool.open_[0]!;
+    writeFileSync(join(dir, "new.txt"), "x");
+    const kept = tool.archive.bind(tool);
+    tool.archive = async (id) => {
+      if (existsSync(join(dir, "new.txt"))) throw new Error("有未提交的内容");
+      await kept(id);
+    };
+    await assert.rejects(s.archive(snapshot()));
+    assert.deepEqual(await s.refs(), ["issue:1"]);
+    rmSync(join(dir, "new.txt"));
+    await s.archive(snapshot());
+    assert.deepEqual(await s.refs(), []);
+    const saved = JSON.parse(readFileSync(join(dataDir(), "records.json"), "utf8")) as Record<string, unknown>;
+    assert.deepEqual([saved["places"], saved["sessions"], saved["sent"]], [[], {}, {}]);
+  });
+
+  it("定时任务：只认程序开的会话，收尾后不再出现", async () => {
+    const s = sessions();
+    await s.refresh();
+    const run: RunMark = { job: "qa", name: "每日 QA", issue: 5, slot: 1000, head: "h", timeout: 1 };
+    await s.startRun(run, "auto/qa-1", { agent: AGENT, title: "QA", text: "查" });
+    tool.add("w1");
+    const [found, ...rest] = await s.runs();
+    assert.equal(rest.length, 0);
+    assert.deepEqual([found!.mark, found!.session!.id, found!.clean], [run, "s1", true]);
+    assert.deepEqual(await s.refs(), []);
+    await s.settleRun(found!);
+    assert.deepEqual(await s.runs(), []);
+    assert.equal(tool.open_.length, 0);
+  });
+});

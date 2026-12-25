@@ -27,7 +27,7 @@ export interface Launch {
   text: string;
 }
 
-/** 定时任务的一次运行，记在 Paseo 工作区上；任务后来改了或删了，也能靠它收尾 */
+/** 定时任务的一次运行，记在本机记录里；任务后来改了或删了，也能靠它收尾 */
 export interface RunMark {
   job: string;
   name: string;

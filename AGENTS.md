@@ -4,8 +4,8 @@ Paseo 插件，把 Issue 一路推进到可以合并的 PR。规则以 [docs/arc
 
 ## 边界
 
-- `flow`、`ownership`、`scheduler` 不引用 Paseo、GitHub 或 GitLab。
-- Paseo 接口只出现在 `sessions` 和 `ui`，平台差异只出现在 `forge`。
+- `flow`、`ownership`、`scheduler`、`engine` 不引用编程工具、GitHub 或 GitLab。
+- 每个编程工具的接口只出现在 `server/tools/` 里它自己的适配器，平台差异只出现在 `forge`。现有插件的界面（`client`、`index.*`）还直接用 Paseo，换成客户端后删除。
 - 下一步做什么只由 `flow` 决定，其他模块不另作判断。
 - 除架构文档列出的固定项外，行为都做成设置。
 

@@ -1,0 +1,99 @@
+/** 本机记录：只记平台和编程工具里都查不到的。丢了也能接着做，见架构文档第 7 节。 */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+
+const time = z.number();
+const base = z.object({
+  target: z.string(),
+  heads: z.array(z.object({ branch: z.string(), commit: z.string() })),
+  ready: z.boolean(),
+});
+const run = z.object({ job: z.string(), name: z.string(), issue: z.number(), slot: time, head: z.string(), timeout: time });
+
+const place = z.object({
+  project: z.string(),
+  branch: z.string(),
+  /** 工具里的工作区；正要建、还没建好时没有 */
+  id: z.string().optional(),
+  /** 一张单的工作区 */
+  ref: z.string().optional(),
+  base: base.optional(),
+  /** 定时任务的工作区 */
+  run: run.optional(),
+});
+const session = z.object({
+  /** 程序派的第一件活 */
+  key: z.string().optional(),
+  stopAt: time.optional(),
+  chosenAt: time.optional(),
+  discarded: z.boolean().optional(),
+});
+const schema = z.object({
+  version: z.literal(1),
+  /** 已经找过旧工作区的项目 */
+  scanned: z.array(z.string()),
+  places: z.array(place),
+  sessions: z.record(z.string(), session),
+  /** 派过的活，按消息编号记；派之前就写 */
+  sent: z.record(z.string(), z.object({ account: z.string().optional() })),
+});
+
+export type PlaceRecord = z.infer<typeof place>;
+export type BaseRecord = z.infer<typeof base>;
+export type SessionRecord = z.infer<typeof session>;
+type Data = z.infer<typeof schema>;
+
+export class Records {
+  private readonly dir: string;
+  private readonly file: string;
+  readonly data: Data;
+
+  constructor(dataDir: string, log: (message: string) => void) {
+    this.dir = dataDir;
+    this.file = join(dataDir, "records.json");
+    this.data = this.load(log);
+  }
+
+  save(): void {
+    mkdirSync(this.dir, { recursive: true });
+    // 先写到旁边再换上，写到一半崩溃也不会坏
+    writeFileSync(`${this.file}.tmp`, JSON.stringify(this.data, null, 2));
+    renameSync(`${this.file}.tmp`, this.file);
+  }
+
+  session(id: string): SessionRecord {
+    return this.data.sessions[id] ?? {};
+  }
+
+  setSession(id: string, change: SessionRecord): void {
+    this.data.sessions[id] = { ...this.session(id), ...change };
+    this.save();
+  }
+
+  /** 工作区归档后，连同里面的会话一起忘掉 */
+  forget(record: PlaceRecord, sessions: string[], sentPrefix: string): void {
+    this.data.places.splice(this.data.places.indexOf(record), 1);
+    for (const id of sessions) delete this.data.sessions[id];
+    for (const id of Object.keys(this.data.sent)) if (id.startsWith(sentPrefix)) delete this.data.sent[id];
+    this.save();
+  }
+
+  private load(log: (message: string) => void): Data {
+    const empty: Data = { version: 1, scanned: [], places: [], sessions: {}, sent: {} };
+    let text: string;
+    try {
+      text = readFileSync(this.file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty;
+      throw error;
+    }
+    try {
+      return schema.parse(JSON.parse(text));
+    } catch {
+      renameSync(this.file, `${this.file}.bad`);
+      log(`本机记录坏了，已改名为 ${this.file}.bad，从会话记录里重新认`);
+      return empty;
+    }
+  }
+}
