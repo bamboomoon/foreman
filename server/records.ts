@@ -26,6 +26,7 @@ const session = z.object({
   /** 程序派的第一件活 */
   key: z.string().optional(),
   stopAt: time.optional(),
+  pausedAt: time.optional(),
   chosenAt: time.optional(),
   discarded: z.boolean().optional(),
 });
@@ -37,6 +38,8 @@ const schema = z.object({
   sessions: z.record(z.string(), session),
   /** 派过的活，按消息编号记；派之前就写 */
   sent: z.record(z.string(), z.object({ account: z.string().optional() })),
+  /** 单独暂停的单子，按 `${repo}/${ref}` 记下当时的认领轮次 */
+  paused: z.record(z.string(), z.number()).default({}),
 });
 
 export type PlaceRecord = z.infer<typeof place>;
@@ -71,16 +74,27 @@ export class Records {
     this.save();
   }
 
+  pausedRound(key: string): number | undefined {
+    return this.data.paused[key];
+  }
+
+  setPaused(key: string, round: number | undefined): void {
+    if (round === undefined) delete this.data.paused[key];
+    else this.data.paused[key] = round;
+    this.save();
+  }
+
   /** 工作区归档后，连同里面的会话一起忘掉 */
   forget(record: PlaceRecord, sessions: string[], sentPrefix: string): void {
     this.data.places.splice(this.data.places.indexOf(record), 1);
     for (const id of sessions) delete this.data.sessions[id];
     for (const id of Object.keys(this.data.sent)) if (id.startsWith(sentPrefix)) delete this.data.sent[id];
+    if (record.ref) delete this.data.paused[`${record.project}/${record.ref}`];
     this.save();
   }
 
   private load(log: (message: string) => void): Data {
-    const empty: Data = { version: 1, scanned: [], places: [], sessions: {}, sent: {} };
+    const empty: Data = { version: 1, scanned: [], places: [], sessions: {}, sent: {}, paused: {} };
     let text: string;
     try {
       text = readFileSync(this.file, "utf8");

@@ -57,6 +57,7 @@ const MUTANTS: Record<string, Core> = {
   },
   别的原因也换会话: { ...core, decide: (task, local, ctx) => core.decide(task, { ...local, sessions: local.sessions.filter((s) => s.role !== "writer" || s.state === "running") }, ctx) },
   不理会继续: facts((t) => t.pr && delete t.pr.labels["auto:resume"]),
+  单子暂停不停会话: { ...core, decide: (task, local, ctx) => core.decide(task, local, { ...ctx, taskPaused: false }) },
 };
 
 /** 次数上限很低时才容易走到 */

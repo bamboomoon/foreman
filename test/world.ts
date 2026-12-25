@@ -61,6 +61,8 @@ interface Machine {
   online: boolean;
   sessions: SimSession[];
   workspaces: Map<string, NonNullable<Local["workspace"]>>;
+  /** 单独暂停的单子：ref -> 认领轮次 */
+  paused: Map<string, number>;
   tick?: Generator<void>;
 }
 
@@ -107,7 +109,7 @@ export class World {
     this.limits = o.limits ?? { total: 2, perProject: {} };
     this.core = o.core ?? core;
     this.machines = Array.from({ length: o.machines }, (_, i) => ({
-      id: `m${i}`, up: true, online: true, sessions: [], workspaces: new Map(),
+      id: `m${i}`, up: true, online: true, sessions: [], workspaces: new Map(), paused: new Map(),
     }));
   }
 
@@ -211,28 +213,37 @@ export class World {
         const d = this.truths.get(`issue:${n}`)!.task;
         return d.pr?.state === "merged" || !d.issue!.open;
       });
+      const taskPaused = this.isTaskPaused(m, task);
       const actions = this.core.decide(task, local, {
-        machine: m.id, now: this.now, settings: this.settings, granted: grants.includes(ref), paused: false, quota: {},
+        machine: m.id, now: this.now, settings: this.settings, granted: grants.includes(ref), paused: false, taskPaused, quota: {},
       });
       for (const action of actions) {
         yield;
         this.check(action.type !== "retarget" || landed, `${ref} 的前置没进主干就改了目标`);
-        if (!this.perform(m, ref, task, action)) break;
+        if (!this.perform(m, ref, task, taskPaused, action)) break;
       }
       if (task.claims.length && this.owner(task) !== m.id) {
         const left = m.sessions.find((s) => s.ref === ref && s.state === "running" && s.stopRequestedAt === undefined && local.sessions.some((x) => x.id === s.id && x.state === "running"));
         this.check(!left, `${m.id} 不再拥有 ${ref}，却没停会话 ${left?.id}`);
       }
+      if (taskPaused && this.isTaskPaused(m, this.facts(this.truths.get(ref)!))) {
+        const left = m.sessions.find((s) => s.ref === ref && s.state === "running" && s.stopRequestedAt === undefined && local.sessions.some((x) => x.id === s.id && x.state === "running"));
+        this.check(!left, `${m.id} 已暂停 ${ref}，却没停会话 ${left?.id}`);
+      }
     }
   }
 
-  /** 归属在每个动作前重新核对一次；不归本机就只能停会话 */
-  private perform(m: Machine, ref: string, read: Task, a: Action): boolean {
+  /** 归属在每个动作前重新核对一次；不归本机就只能停会话；执行启动/续接前也核对是否刚被暂停 */
+  private perform(m: Machine, ref: string, read: Task, wasPaused: boolean, a: Action): boolean {
     const truth = this.truths.get(ref)!;
     const { task } = truth;
     const mine = this.owner(task) === m.id;
     if (!mine && a.type !== "stop" && a.type !== "note") {
       if (this.owner(read) !== m.id) this.check(false, `${m.id} 不拥有 ${ref}，却要执行 ${a.type}`);
+      return false;
+    }
+    if ((a.type === "start" || a.type === "send") && this.isTaskPaused(m, task)) {
+      if (wasPaused) this.check(false, `${m.id} 已暂停 ${ref}，却要执行 ${a.type}`);
       return false;
     }
     this.note(`${m.id} ${ref} ${JSON.stringify(a)}`);
@@ -306,7 +317,7 @@ export class World {
         if (s.state === "ended") break;
         s.stopRequestedAt = this.now;
         // 有时停不掉
-        if (this.rand() < 0.95) this.endSession(s);
+        if (this.rand() < 0.95) this.endSession(s, a.reason === "paused" ? { kind: "paused" } : undefined);
         break;
       }
       case "discard-reviews": {
@@ -374,6 +385,16 @@ export class World {
       const from = recorded.filter((e) => e.type === "rework").length;
       this.check(truth.reworks.size <= from, `${ref} 有返工没记录`);
     }
+  }
+
+  private isTaskPaused(m: Machine, task: Task): boolean {
+    if (this.owner(task) !== m.id || this.closedSinceClaim(task)) return false;
+    const round = Math.max(0, ...task.claims.map((c) => c.round));
+    if (round === 0 || m.paused.get(task.ref) !== round) return false;
+    const last = task.journal.at(-1)?.type;
+    if (last === "done" || last === "handed-over" || last === "off" || last === "stop") return false;
+    if (task.pr && task.pr.labels["auto:pr"] === undefined && task.journal.some((e) => e.type === "adopted")) return false;
+    return true;
   }
 
   /** 这台机器手上还没交出去的单：只看平台上看得见的结果 */
@@ -569,6 +590,19 @@ export class World {
         s.humanAt = s.lastActivityAt = this.now;
         this.count("human-session");
       }
+    } else if (r < 0.96) {
+      const owner = this.owner(task);
+      const m = owner ? this.machines.find((x) => x.id === owner) : undefined;
+      if (m && !this.closedSinceClaim(task)) {
+        const round = Math.max(0, ...task.claims.map((c) => c.round));
+        if (m.paused.get(task.ref) === round) {
+          m.paused.delete(task.ref);
+          this.count("task-resume");
+        } else if (round > 0) {
+          m.paused.set(task.ref, round);
+          this.count("task-pause");
+        }
+      }
     } else if (issue && !issue.open) {
       issue.open = true;
       truth.voidDone = false;
@@ -626,6 +660,7 @@ export class World {
   settle(rounds = 400): void {
     for (const m of this.machines) {
       m.up = m.online = true;
+      m.paused.clear();
       delete m.tick;
     }
     let quiet = 0;

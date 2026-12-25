@@ -133,7 +133,7 @@ export class LocalSessions implements Sessions {
 
   private async session(tool: ToolSession): Promise<{ session: Session; account?: string; quotaUntil?: Time }> {
     const { running, createdAt } = tool;
-    const { stopAt, chosenAt, discarded, key: recorded } = this.records.session(tool.id);
+    const { stopAt, pausedAt, chosenAt, discarded, key: recorded } = this.records.session(tool.id);
     const entries = await this.entries(tool);
     const key = recorded ?? firstKey(entries, (id) => this.keyOf(id));
     const { role, reviewer, head } = key === undefined ? { role: "writer" as const } : roleOf(key);
@@ -148,6 +148,7 @@ export class LocalSessions implements Sessions {
       ...(head !== undefined && { head }),
       ...(tool.error !== undefined && { error: tool.error }),
       ...(stopAt !== undefined && { stopRequestedAt: stopAt }),
+      ...(pausedAt !== undefined && { pausedAt }),
     });
     const lastMessageAt = entries.findLast((e) => e.type === "message")?.at ?? createdAt;
     // 停过之后又派了新活，那次停止就不算了
@@ -281,8 +282,9 @@ export class LocalSessions implements Sessions {
     await this.tool.send(session, id, text);
   }
 
-  async stop(session: string): Promise<void> {
-    this.records.setSession(session, { stopAt: Date.now() });
+  async stop(session: string, reason?: "paused"): Promise<void> {
+    const now = Date.now();
+    this.records.setSession(session, { stopAt: now, pausedAt: reason === "paused" ? now : undefined });
     await this.tool.stop(session);
   }
 

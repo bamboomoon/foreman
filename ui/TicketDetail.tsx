@@ -1,5 +1,5 @@
 import { ActionIcon, Alert, Button, Center, Collapse, Group as Row, Menu, Modal, ScrollArea, Select, Stack, Stepper, Text, Textarea, Timeline, Title, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconAlertTriangle, IconBrandGithub, IconCheck, IconChevronRight, IconCode, IconDots, IconExternalLink, IconFlag, IconGitMerge, IconInfoCircle, IconLoader2, IconMessageQuestion, IconPlayerPlay, IconRotateClockwise, IconX } from "@tabler/icons-react";
+import { IconAlertTriangle, IconBrandGithub, IconCheck, IconChevronRight, IconCode, IconDots, IconExternalLink, IconFlag, IconGitMerge, IconInfoCircle, IconLoader2, IconMessageQuestion, IconPlayerPause, IconPlayerPlay, IconRotateClockwise, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import { STAGES, type Card, type Command, type TicketEvent } from "../shared/board.ts";
 import { whenText } from "../shared/format.ts";
@@ -23,9 +23,11 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
   const [asking, setAsking] = useState<Command>();
   const { busy, run } = useAction();
   if (!card) return <main className="page"><div className="drag" /><Center flex={1}><Text size="sm" c="dimmed">选择一张单子</Text></Center></main>;
-  const { repo, ref, column, stages, events, pr, machine, hints, plan, writers } = card;
+  const { repo, ref, column, stages, events, pr, machine, hints, plan, writers, paused } = card;
   const at = stages.findIndex((s) => s.state !== "done");
   const send = (command: Command) => run(async () => { await api.command(repo, ref, command); await reload(); }, "已经执行");
+  const canPause = column === "working" && machine?.mine === true && plan === undefined;
+  const togglePause = () => run(async () => { await api.setTaskPaused(repo, ref, !paused); await reload(); }, paused ? "单子已恢复" : "单子已暂停");
   // 待处理时，“继续”在答复框里
   const menu = card.commands.filter((c) => c !== "continue" || column === "done");
   const session = (events.find((e) => e.kind === "running") ?? events.find((e) => e.session))?.session;
@@ -47,6 +49,20 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
             <Title order={2} fz={19} lh={1.3} lineClamp={1}>{card.title}</Title>
           </div>
           <Row gap={6} wrap="nowrap" style={{ flex: "none" }}>
+            {canPause ? (
+              <Tooltip label={paused ? "恢复这张单，继续往下推进" : "暂停这张单，停掉它正在跑的会话"}>
+                <Button
+                  variant={paused ? "light" : "default"}
+                  color={paused ? "indigo" : undefined}
+                  size="xs"
+                  loading={busy}
+                  leftSection={paused ? <IconPlayerPlay size={14} /> : <IconPlayerPause size={14} />}
+                  onClick={() => void togglePause()}
+                >
+                  {paused ? "恢复" : "暂停"}
+                </Button>
+              </Tooltip>
+            ) : null}
             {session ? (
               <Tooltip label={`在 ${tool} 中打开会话`}>
                 <Button variant="default" size="xs" leftSection={<IconExternalLink size={14} />} onClick={() => openSession(session)}>打开会话</Button>
@@ -101,7 +117,7 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
                     description={s.note || undefined}
                     allowStepSelect={false}
                     {...(s.state === "stopped" && { color: "yellow", icon: <IconAlertTriangle size={14} /> })}
-                    {...(s.state === "now" && i < 3 && { color: "indigo", loading: true })}
+                    {...(s.state === "now" && i < 3 && (paused ? { color: "yellow", icon: <IconPlayerPause size={14} /> } : { color: "indigo", loading: true }))}
                   />
                 ))}
               </Stepper>

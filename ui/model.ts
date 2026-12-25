@@ -6,7 +6,8 @@ export const TOOLS = { alma: "Alma", paseo: "Paseo" };
 export const idOf = (card: Pick<Card, "repo" | "ref">) => `${card.repo} ${card.ref}`;
 /** 同一个人名下的仓库多，只显示后半截 */
 export const shortName = (repo: string) => repo.split("/")[1]!;
-export const statusOf = ({ column, step, hints }: Card) => (column === "done" ? (hints.find((h) => h.startsWith("先合并")) ?? hints[0] ?? "现在就能合并") : step);
+export const statusOf = ({ column, step, hints, paused }: Card) =>
+  column === "done" ? (hints.find((h) => h.startsWith("先合并")) ?? hints[0] ?? "现在就能合并") : paused ? `已暂停 · ${step}` : step;
 export const timeOf = (card: Card) => timeText(card, Date.now());
 
 export const ACTIONS: Record<Command, { label: string; confirm?: string; danger?: boolean }> = {

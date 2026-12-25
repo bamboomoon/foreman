@@ -41,6 +41,8 @@ export interface Context {
   granted: boolean;
   /** 暂停时不启动、不续接会话 */
   paused: boolean;
+  /** 单子被单独暂停：立即停掉在跑的会话并停止推进 */
+  taskPaused?: boolean;
   /** 账号额度恢复的时间 */
   quota: Record<string, Time | undefined>;
 }
@@ -113,11 +115,11 @@ function unwritten({ notes }: Task, actions: Action[]): Action[] {
   return actions.filter((a) => a.type !== "note" || notes[a.key] !== a.value);
 }
 
-function stopAll(local: Local, ctx: Context): Action[] {
+function stopAll(local: Local, ctx: Context, reason?: "paused"): Action[] {
   return local.sessions
     .filter((s) => s.state === "running" || s.state === "quota")
     .filter((s) => s.stopRequestedAt === undefined || ctx.now - s.stopRequestedAt > STOP_GRACE)
-    .map((s) => ({ type: "stop", session: s.id }));
+    .map((s) => ({ type: "stop", session: s.id, ...(reason !== undefined && { reason }) }));
 }
 
 type Turned = Outcome | Action[];
@@ -156,6 +158,9 @@ class Decision {
       return [...stopAll(this.local, this.ctx), ...this.labels()];
     }
     if (this.stage === "off") return this.off();
+    if (this.ctx.taskPaused && (this.stage === "developing" || this.stage === "checking" || this.stage === "fixing")) {
+      return [...this.commands(), ...this.labels(), ...this.mergeOrder(), ...stopAll(this.local, this.ctx, "paused")];
+    }
     const step = this.restrain(this.stage === "done" ? this.done() : this.step());
     return [...this.commands(), ...this.labels(), ...this.mergeOrder(), ...step];
   }
@@ -322,10 +327,11 @@ class Decision {
       const base = this.reviewKey(id, pr);
       const tried = this.attempts(base);
       const last = tried.at(-1);
+      const failures = tried.filter((a) => a.outcome.kind !== "paused").length;
       const ask = last && this.key(`${base}/${tried.length - 1}/ask`);
       if (last?.outcome.kind === "malformed" && ask && !last.session.turns.some((t) => t.key === ask)) {
         actions.push({ type: "send", session: last.session.id, key: ask, prompt: "verdict" });
-      } else if (tried.length > this.ctx.settings.retries) {
+      } else if (failures > this.ctx.settings.retries) {
         return [append({ type: "stop", reason: "no_verdict" })];
       } else {
         const prompt = this.rechecking(pr) ? "recheck" : "review";
@@ -404,8 +410,12 @@ class Decision {
   private writer(base: string, prompt: Prompt, agent: Agent, continueOriginal: boolean): Turned {
     const tried = this.attempts(base);
     const last = tried.at(-1);
-    if (last && last.outcome.kind !== "crashed") return last.outcome;
-    if (tried.length > this.ctx.settings.retries) return [append({ type: "stop", reason: "session_crashed" })];
+    if (last && last.outcome.kind !== "crashed" && last.outcome.kind !== "paused") return last.outcome;
+    const failures = tried.filter((a) => a.outcome.kind === "crashed").length;
+    if (failures > this.ctx.settings.retries) return [append({ type: "stop", reason: "session_crashed" })];
+    if (last?.outcome.kind === "paused") {
+      return [{ type: "send", session: last.session.id, key: this.key(`${base}/${tried.length}`), prompt }];
+    }
     const original = this.lastWriter();
     if (continueOriginal && !tried.length && original) {
       return [{ type: "send", session: original.id, key: this.key(`${base}/0`), prompt }];
@@ -443,8 +453,11 @@ class Decision {
   /** 工作树里有没提交或没推送的内容：让最近改代码的会话处理一次，程序不丢弃 */
   private tidy(base: string): Action[] {
     const writer = this.lastWriter();
-    if (!writer || this.outcomeOf(base)) return [append({ type: "stop", reason: "unpushed" })];
-    return [{ type: "send", session: writer.id, key: this.key(`${base}/0`), prompt: "tidy" }];
+    const tried = this.attempts(base);
+    const last = tried.at(-1);
+    if (!writer || (last && last.outcome.kind !== "paused")) return [append({ type: "stop", reason: "unpushed" })];
+    const target = last?.outcome.kind === "paused" ? last.session.id : writer.id;
+    return [{ type: "send", session: target, key: this.key(`${base}/${tried.length}`), prompt: "tidy" }];
   }
 
   /** 人正在操作时让开；暂停时不启动会话 */

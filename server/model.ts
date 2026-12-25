@@ -168,6 +168,7 @@ export type Outcome =
   | { kind: "declined" }
   | { kind: "question" }
   | { kind: "crashed" }
+  | { kind: "paused" }
   | { kind: "verdict"; head: string; pass: boolean }
   | { kind: "malformed" };
 
@@ -222,7 +223,7 @@ export type Action =
   | { type: "start"; key: string; prompt: Prompt; role: Session["role"]; agent: Agent; reviewer?: string; head?: string }
   /** 在已有会话里派一件新活 */
   | { type: "send"; session: string; key: string; prompt: Prompt }
-  | { type: "stop"; session: string }
+  | { type: "stop"; session: string; reason?: "paused" }
   /** 审核会话改了文件：这些结论作废，工作树恢复到待审提交 */
   | { type: "discard-reviews"; sessions: string[] }
   | { type: "archive" };

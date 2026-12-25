@@ -530,6 +530,50 @@ describe("会话", () => {
 
   test("暂停时不启动会话", () => assert.deepEqual(run(task(), local(), { paused: true }), []));
 
+  test("单子暂停：立即停掉名下所有在跑会话且不启动新会话；恢复后续接且不计崩溃重试", () => {
+    const dev = worked("dev/0/0", undefined, { state: "running" });
+    assert.deepEqual(run(task(), local([dev]), { taskPaused: true }), [{ type: "stop", session: "s1", reason: "paused" }]);
+    assert.deepEqual(run(task(), local(), { taskPaused: true }), []);
+
+    // 多次被暂停打断也不消耗崩溃重试次数，并且优先续接原会话
+    const pausedTwice = session({
+      id: "s1",
+      turns: [
+        { key: "issue:1/1/dev/0/0", outcome: { kind: "paused" } },
+        { key: "issue:1/1/dev/0/1", outcome: { kind: "paused" } },
+      ],
+    });
+    assert.deepEqual(run(task(), local([pausedTwice])), [{ type: "send", session: "s1", key: "issue:1/1/dev/0/2", prompt: "dev" }]);
+
+    // 审核中的并行会话一并停掉；被暂停打断的审核不计入 no_verdict 重试
+    const ra = worked("review/0/h1/first/a/0", undefined, { id: "ra", role: "review", reviewer: "a", head: "h1", state: "running" });
+    const rb = worked("review/0/h1/first/b/0", undefined, { id: "rb", role: "review", reviewer: "b", head: "h1", state: "running" });
+    assert.deepEqual(run(checking(), local([ra, rb]), { taskPaused: true }), [
+      { type: "stop", session: "ra", reason: "paused" },
+      { type: "stop", session: "rb", reason: "paused" },
+    ]);
+    const raPaused = [
+      reviewed("a", { kind: "paused" }, { id: "ra0" }),
+      worked("review/0/h1/first/a/1", { kind: "paused" }, { id: "ra1", role: "review", reviewer: "a", head: "h1" }),
+      reviewed("b", { kind: "verdict", head: "h1", pass: true }),
+    ];
+    const resumed = run(checking({ verdicts: [verdict("b", true)] }), local(raPaused));
+    assert.deepEqual(started(resumed), ["review"]);
+    assert.equal(stopReason(resumed), undefined);
+
+    // tidy 被暂停打断后恢复，继续 tidy 而不是判 unpushed
+    const tidyPaused = session({
+      id: "s1",
+      turns: [
+        { key: "issue:1/1/dev/0/0", outcome: { kind: "finished" } },
+        { key: "issue:1/1/dev/0/tidy/0", outcome: { kind: "paused" } },
+      ],
+    });
+    assert.deepEqual(run(task(), local([tidyPaused], { clean: false, base: "ready" })), [
+      { type: "send", session: "s1", key: "issue:1/1/dev/0/tidy/1", prompt: "tidy" },
+    ]);
+  });
+
   test("不归本机：只停会话，不写标签和评论", () => {
     const running = worked("dev/0/0", undefined, { state: "running" });
     assert.deepEqual(run(task({ claims: [claim({ machine: "b" })] }), local([running])), [{ type: "stop", session: "s1" }]);

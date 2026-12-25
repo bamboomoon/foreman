@@ -53,6 +53,8 @@ const cardSchema = z.object({
   until: z.number().optional(),
   /** 本机的工作区，点卡片打开 */
   workspaceId: z.string().optional(),
+  /** 这张单在本机被单独暂停了 */
+  paused: z.boolean().optional(),
   /** 返工可以回到哪些会话，两个以上才给选 */
   writers: z.array(z.object({ id: z.string(), title: z.string(), model: z.string(), current: z.boolean() })),
   commands: z.array(commandSchema),

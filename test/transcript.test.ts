@@ -48,6 +48,12 @@ describe("会话记录", () => {
     assert.equal(kind([ask("f:a"), reply("开始")], { stopRequestedAt: AT + 5 }), "crashed");
     assert.equal(kind([ask("f:a"), reply('{"result":"finished"}')], { discarded: true }), "crashed");
   });
+  it("因单子暂停被停掉的记为 paused，已出结论或后续新活不受影响", () => {
+    const kind = (entries: Entry[], extra: Partial<Transcript> = {}) => read(entries, extra).turns.at(-1)!.outcome?.kind;
+    assert.equal(kind([ask("f:a"), reply("开始")], { stopRequestedAt: AT + 5, pausedAt: AT + 5 }), "paused");
+    assert.equal(kind([ask("f:a"), reply('{"result":"finished"}')], { stopRequestedAt: AT + 5, pausedAt: AT + 5 }), "finished");
+    assert.equal(kind([ask("f:a"), reply("开始"), ask("f:b", AT + 10)], { stopRequestedAt: AT + 5, pausedAt: AT + 5 }), "crashed");
+  });
   it("正常结束但没按格式回复：改代码的按做完算，审核的要追问", () => {
     assert.equal(read([ask("f:a"), reply("做完了")]).turns[0]!.outcome?.kind, "finished");
     assert.equal(read([ask("f:a"), reply("通过")], { role: "review" }).turns[0]!.outcome?.kind, "malformed");

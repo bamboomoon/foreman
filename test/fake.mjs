@@ -48,6 +48,9 @@ const writes = {
   },
   saveSettings: (next) => { settings = next; },
   answer: (_repo, ref) => { cards = cards.map((c) => (c.ref === ref ? { ...c, column: "queued", step: "等名额，继续处理", commands: ["unqueue"] } : c)); },
+  setTaskPaused: (_repo, ref, paused) => {
+    cards = cards.map((c) => (c.ref === ref ? { ...c, paused: paused || undefined, hints: paused ? [...c.hints.filter((h) => h !== "已暂停"), "已暂停"] : c.hints.filter((h) => h !== "已暂停") } : c));
+  },
   command: () => { throw new Error("这张单刚刚变了"); },
 };
 ipcMain.handle("api", (_event, name, args) => {

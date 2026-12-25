@@ -44,6 +44,7 @@ const OUTCOME: Record<Exclude<Outcome["kind"], "verdict">, { kind: TicketEvent["
   declined: { kind: "work", text: "认为不用改" },
   question: { kind: "ask", text: "有问题要你决定" },
   crashed: { kind: "broken", text: "中断了，没有结果" },
+  paused: { kind: "work", text: "已暂停" },
   malformed: { kind: "broken", text: "没有给出结论" },
 };
 type View = Record<string, { model: string; turns?: Record<string, { at: Time; endedAt?: Time }> }>;

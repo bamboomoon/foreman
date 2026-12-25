@@ -195,6 +195,43 @@ describe("调度循环", () => {
     await engine([w.project({ paused: true })]).tick();
     assert.deepEqual(w.calls, []);
   });
+  it("按单子暂停和恢复：立即停掉该单在跑会话并冻结推进，恢复后继续", async () => {
+    const w = new World();
+    const task = w.queued(1);
+    task.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    task.issue!.labels = { "auto:in-progress": 1 };
+    const now = Date.now();
+    w.locals.set("issue:1", {
+      workspace: { clean: true, base: "ready" },
+      sessions: [{ id: "s1", role: "writer", state: "running", startedAt: now, lastActivityAt: now, turns: [{ key: "issue:1/1/dev/0/0" }] }],
+    });
+    const project = w.project();
+    const stopped: [string, string | undefined][] = [];
+    project.sessions.stop = async (id, reason) => {
+      stopped.push([id, reason]);
+      const s = w.locals.get("issue:1")!.sessions.find((x) => x.id === id)!;
+      s.state = "ended";
+      s.turns.at(-1)!.outcome = { kind: reason === "paused" ? "paused" : "crashed" };
+    };
+    const e = engine([project]);
+    await e.tick();
+    assert.equal(e.board().cards[0]!.paused, undefined);
+
+    await e.setTaskPaused("o/r", "issue:1", true);
+    assert.equal(e.board().cards[0]!.paused, true);
+    await e.tick();
+    assert.deepEqual(stopped, [["s1", "paused"]]);
+    assert.ok(!w.calls.some((c) => c.startsWith("send") || c.startsWith("start")));
+
+    await e.setTaskPaused("o/r", "issue:1", false);
+    assert.equal(e.board().cards[0]!.paused, undefined);
+    await e.tick();
+    assert.ok(w.calls.includes("send issue:1/1/dev/0/1"));
+
+    // 排队的单子不能暂停
+    w.queued(2);
+    await assert.rejects(e.setTaskPaused("o/r", "issue:2", true), /不能暂停/);
+  });
   it("有单没读到时不接新单，已有的照做", async () => {
     const w = new World();
     w.queued(1).claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });

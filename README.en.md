@@ -94,9 +94,10 @@ Add the `auto:queued` label to a GitHub issue in that repository. Switch back to
 
 Open **Needs attention** in the sidebar, read the question on the right, enter your decision, and click **Reply and continue**. Foreman posts the comment under your GitHub account and resumes the task.
 
-### Stop a running task
+### Pause or stop a running task
 
-Open the task and use **Stop** (when a PR exists) or **Close** (before a PR exists) from the top-right menu. You can also close the issue or PR directly on GitHub, or remove the `auto:pr` label from the PR.
+- **Pause temporarily**: Open a running task owned by this machine and click **Pause** in the top-right header to stop all active sessions for that task and freeze its progress. Click **Resume** when you want Foreman to continue.
+- **Stop permanently**: Use **Stop** (when a PR exists) or **Close** (before a PR exists) from the top-right menu. You can also close the issue or PR directly on GitHub, or remove the `auto:pr` label from the PR.
 
 ### Share work across multiple machines
 

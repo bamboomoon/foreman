@@ -17,7 +17,7 @@ export interface CardInput {
   intent?: string;
 }
 
-export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: { machine: string; now: Time; paused: boolean }): Card | undefined {
+export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: { machine: string; now: Time; paused: boolean; taskPaused?: boolean }): Card | undefined {
   const { task, title, url, prUrl } = snapshot;
   const place = placeOf(task, project.settings, observed.local.sessions);
   if (!place) return undefined;
@@ -46,6 +46,7 @@ export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: 
     models: mine ? [...new Set(sessions.filter((s) => s.state === "running").map((s) => info(s).model).filter(Boolean))] : [],
     ...(owned && { machine: { name: claim.name ?? claim.machine.slice(0, 8), mine } }),
     ...(mine && observed.view && { workspaceId: observed.view.workspaceId }),
+    ...(ctx.taskPaused && place.column === "working" && { paused: true }),
     writers: mine && !project.dryRun && project.settings.rework.enabled && writers.length > 1
       ? writers.map((s) => ({ id: s.id, ...info(s), current: s === target }))
       : [],
@@ -102,7 +103,7 @@ function checkStep(task: Task, settings: FlowSettings): string {
   return total ? `审核 ${total - reviewersLeft(task, settings)}/${total}` : "检查";
 }
 
-function hintsOf(task: Task, sessions: Session[], { now, paused }: { now: Time; paused: boolean }): string[] {
+function hintsOf(task: Task, sessions: Session[], { now, paused, taskPaused }: { now: Time; paused: boolean; taskPaused?: boolean }): string[] {
   const { issue } = task;
   const pr = currentPr(task);
   const p = progressOf(task);
@@ -111,7 +112,7 @@ function hintsOf(task: Task, sessions: Session[], { now, paused }: { now: Time; 
   if (issue?.labels["auto:quota"] !== undefined || pr?.labels["auto:quota"] !== undefined) hints.push("模型额度用完，等会话继续");
   if (releaseRequestedAt(task) !== undefined) hints.push("等别的机器接手");
   if (sessions.some((s) => s.humanAt !== undefined && now - s.humanAt < HUMAN_QUIET)) hints.push("有人在会话里操作");
-  if (paused && stage !== "done") hints.push("已暂停");
+  if ((paused || taskPaused) && stage !== "done") hints.push("已暂停");
   if (stage === "done" && pr) {
     if (pr.mergeable === "conflict") hints.push("有冲突");
     if (pr.head !== p.doneHead) hints.push("完成后有新提交");

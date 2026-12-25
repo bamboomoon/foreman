@@ -91,6 +91,13 @@ try {
     await click("打开会话");
     assert.deepEqual(calls("openSession"), [["s2"]]);
   });
+  await step("按单子暂停和恢复", async () => {
+    await click("暂停");
+    await see("已暂停 · 审核 1/2");
+    await click("恢复");
+    await see("审核 1/2");
+    assert.deepEqual(calls("setTaskPaused"), [["o/web", "issue:2", true], ["o/web", "issue:2", false]]);
+  });
   await step("操作先确认，失败时写原因", async () => {
     await click("更多操作");
     await click("换一台机器做", "[role=menuitem]");

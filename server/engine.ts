@@ -48,6 +48,9 @@ export interface EngineOptions {
   log(message: string): void;
   /** 认领后等多久再看谁赢 */
   claimWait?: Time;
+  /** 单独暂停的单子对应的认领轮次 */
+  pausedRound?(key: string): number | undefined;
+  setPaused?(key: string, round: number | undefined): void;
 }
 
 /** 一轮里同一张单最多走几步，防止事实不收敛时停不下来 */
@@ -92,6 +95,8 @@ export class Engine {
 
   /** 答复已经发出、标签还没打上的单，重试时不再发一遍 */
   private readonly answered = new Map<string, string>();
+  /** 没传持久化时存在内存里 */
+  private readonly pausedTasks = new Map<string, number>();
 
   private readonly periodic: Periodic;
 
@@ -140,9 +145,46 @@ export class Engine {
         repo: p.repo, paused: p.paused, used: mine.filter((i) => i.project === p).length, ...(p.limit !== undefined && { limit: p.limit }),
         ...(p.dryRun && { trial: this.trials.get(p.repo) ?? {} }),
       })),
-      cards: items.flatMap((item) => cardOf(item, { machine: machine.id, now, paused: paused || item.project.paused }) ?? []),
+      cards: items.flatMap((item) => cardOf(item, { machine: machine.id, now, paused: paused || item.project.paused, taskPaused: this.isTaskPaused(item) }) ?? []),
       jobs: this.periodic.cards(projects, now),
     };
+  }
+
+  private pausedRoundOf(key: string): number | undefined {
+    return this.o.pausedRound ? this.o.pausedRound(key) : this.pausedTasks.get(key);
+  }
+
+  private savePaused(key: string, round: number | undefined): void {
+    if (this.o.setPaused) this.o.setPaused(key, round);
+    else if (round === undefined) this.pausedTasks.delete(key);
+    else this.pausedTasks.set(key, round);
+  }
+
+  private isTaskPaused(item: Item): boolean {
+    const claim = currentClaim(item.snapshot.task);
+    if (!claim || claim.machine !== this.setup?.machine.id) return false;
+    const stage = stageOf(item.snapshot.task);
+    if (stage !== "developing" && stage !== "checking" && stage !== "fixing") return false;
+    return this.pausedRoundOf(keyOf(item)) === claim.round;
+  }
+
+  /** 按单子暂停或恢复正在进行的单子（仅限本机归属） */
+  async setTaskPaused(repo: string, ref: Ref, paused: boolean): Promise<void> {
+    const project = this.projectOf(repo);
+    const item = await this.read(project, ref);
+    if (!item) throw new Error("读取不到这张单，稍后再试");
+    this.seen.set(keyOf(item), item);
+    if (!paused) {
+      this.savePaused(keyOf(item), undefined);
+      return;
+    }
+    const claim = currentClaim(item.snapshot.task);
+    const stage = stageOf(item.snapshot.task);
+    const working = stage === "developing" || stage === "checking" || stage === "fixing";
+    if (!claim || claim.machine !== this.setup!.machine.id || !working) {
+      throw new Error("这张单现在不能暂停，看一下最新状态再操作");
+    }
+    this.savePaused(keyOf(item), claim.round);
   }
 
   /** 面板上的按钮，等同于人改标签 */
@@ -321,12 +363,15 @@ export class Engine {
     let before = "";
     for (let step = 0; step < MAX_STEPS; step++) {
       const { project, snapshot, observed } = item;
+      const taskPaused = this.isTaskPaused(item);
+      if (!taskPaused && this.pausedRoundOf(keyOf(item)) !== undefined) this.savePaused(keyOf(item), undefined);
       const actions = decide(snapshot.task, observed.local, {
         machine: this.setup!.machine.id,
         now: Date.now(),
         settings: project.settings,
         granted,
         paused: this.setup!.paused || project.paused,
+        taskPaused,
         quota: quotaOf(all),
       });
       const planned = JSON.stringify(actions);
@@ -350,9 +395,11 @@ export class Engine {
     this.say(item, `连续走了 ${MAX_STEPS} 步还没停，下一轮再继续`);
   }
 
-  /** 除了停会话，每个动作前都重新核对归属 */
-  private async allowed({ project, ref, snapshot }: Item, action: Action): Promise<boolean> {
+  /** 除了停会话，每个动作前都重新核对归属；启动或续接前也核对是否刚被暂停 */
+  private async allowed(item: Item, action: Action): Promise<boolean> {
     if (action.type === "stop") return true;
+    if ((action.type === "start" || action.type === "send") && this.isTaskPaused(item)) return false;
+    const { project, ref, snapshot } = item;
     const owner = await project.forge.owner(ref);
     if (owner === undefined && !currentClaim(snapshot.task)) return action.type === "note";
     return owner === this.setup!.machine.id;
@@ -406,7 +453,7 @@ export class Engine {
         return sessions.send(snapshot, action.session, action.key, this.text(item, action.prompt, true, session));
       }
       case "stop":
-        return sessions.stop(action.session);
+        return sessions.stop(action.session, action.reason);
       case "discard-reviews":
         return sessions.discard(snapshot, action.sessions, task.pr!.head);
       case "archive":

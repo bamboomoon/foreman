@@ -19,6 +19,7 @@ export interface Transcript {
   error?: string;
   updatedAt: Time;
   stopRequestedAt?: Time;
+  pausedAt?: Time;
   discarded: boolean;
   /** 从消息编号取出 key；不是程序发的返回 undefined */
   keyOf(id: string): string | undefined;
@@ -74,7 +75,8 @@ function outcomeOf(t: Transcript, entries: Entry[], last: boolean): Outcome {
     return { kind: data!["result"] as "finished" | "declined" | "question" };
   }
   const stopped = t.stopRequestedAt !== undefined && t.stopRequestedAt >= entries[0]!.at;
-  if (end.type !== "reply" || (last && (t.error !== undefined || stopped))) return { kind: "crashed" };
+  const paused = t.pausedAt !== undefined && t.pausedAt >= entries[0]!.at;
+  if (end.type !== "reply" || (last && (t.error !== undefined || stopped))) return { kind: last && paused ? "paused" : "crashed" };
   return { kind: t.role === "review" ? "malformed" : "finished" };
 }
 

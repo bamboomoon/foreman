@@ -59,7 +59,12 @@ export class Desktop implements Handlers {
       machineId: machineId(dataDir), hostname: hostname(), teams: this.teams, log, ...(forge && { forge }),
       sessions: (project) => sessionsOn(this.link!.tool, this.records)(project),
     });
-    this.engine = new Engine({ load: () => this.loader.load(this.settings.machine), log });
+    this.engine = new Engine({
+      load: () => this.loader.load(this.settings.machine),
+      log,
+      pausedRound: (key) => this.records.pausedRound(key),
+      setPaused: (key, round) => this.records.setPaused(key, round),
+    });
   }
 
   start(): void {
@@ -290,6 +295,13 @@ export class Desktop implements Handlers {
   command: Api["command"] = async (repo, ref, command) => {
     await this.engine.command(repo, ref, command);
     this.log(`${repo} ${ref} 界面操作：${command}`);
+    void this.tick();
+  };
+
+  setTaskPaused: Api["setTaskPaused"] = async (repo, ref, paused) => {
+    await this.engine.setTaskPaused(repo, ref, paused);
+    this.log(`${repo} ${ref} ${paused ? "已暂停" : "已恢复"}`);
+    this.o.changed?.();
     void this.tick();
   };
 
