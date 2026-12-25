@@ -1,4 +1,4 @@
-/** 不装插件直接跑：node server/cli.ts <本机设置文件> <paseo 或 alma>=<地址> <机器编号> <数据目录> [--once] */
+/** 不开窗口直接跑：node server/cli.ts <本机设置文件> <paseo 或 alma>=<地址> <机器编号> <数据目录> [--once] */
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { machineSchema } from "../shared/settings.ts";

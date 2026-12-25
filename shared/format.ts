@@ -1,18 +1,6 @@
 /** 面板上的文字和筛选，不依赖界面 */
 import type { Board, Card } from "./board.ts";
-import type { Team } from "./settings.ts";
 import { split } from "./models.ts";
-
-/** 用文字颜色叠一层淡底色，放在哪种背景上都比背景突出，深色浅色都一样 */
-export function fillOf({ foreground, surface2 }: { foreground: string; surface2: string }, percent: number): string {
-  return /^#[0-9a-f]{6}$/i.test(foreground) ? `${foreground}${Math.round(percent * 2.55).toString(16).padStart(2, "0")}` : surface2;
-}
-
-/** 卡片的底色要比所在的列亮：浅色主题里最亮的是 surface0，深色主题里是 surface2 */
-export function raisedOf({ surface0, surface2 }: { surface0: string; surface2: string }): string {
-  const light = (hex: string) => [1, 3, 5].reduce((sum, i) => sum + parseInt(hex.slice(i, i + 2), 16), 0);
-  return light(surface2) > light(surface0) ? surface2 : surface0;
-}
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -65,16 +53,4 @@ export function visible(cards: Card[], { repo, machine, allDone }: Filter, now: 
 /** 模型和思考档位，没选档位就只写模型 */
 export function agentText({ model, thinking }: { model: string; thinking?: string | undefined }): string {
   return [split(model).model, thinking].filter(Boolean).join(" ");
-}
-
-/** 返工表概括成一句，连着一样的合在一起 */
-export function rowsText(rows: Team["rework"]["rows"]): string {
-  const groups: { from: number; to: number; how: string }[] = [];
-  rows.forEach((row, i) => {
-    const how = row.session === "original" ? "回原会话" : `开新会话（${agentText(row.agent)}）`;
-    const last = groups.at(-1);
-    if (last?.how === how) last.to = i + 1;
-    else groups.push({ from: i + 1, to: i + 1, how });
-  });
-  return groups.map(({ from, to, how }) => `第 ${from === to ? from : `${from}–${to}`} 次${how}`).join("，");
 }

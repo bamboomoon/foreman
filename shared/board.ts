@@ -1,8 +1,8 @@
 /** 任务面板的数据，后台和界面共用 */
 import { z } from "zod";
 
-export const COLUMNS = { queued: "排队", working: "进行中", attention: "待你处理", done: "已完成" } as const;
-export type Column = keyof typeof COLUMNS;
+const columnSchema = z.enum(["queued", "working", "attention", "done"]);
+export type Column = z.output<typeof columnSchema>;
 
 /** 都等同于人改标签或关单 */
 export const commandSchema = z.enum(["continue", "stop", "close", "unqueue", "release"]);
@@ -32,7 +32,7 @@ const cardSchema = z.object({
   title: z.string(),
   url: z.string(),
   pr: z.object({ number: z.number(), url: z.string() }).optional(),
-  column: z.enum(["queued", "working", "attention", "done"]),
+  column: columnSchema,
   /** 现在做到哪一步 */
   step: z.string(),
   /** 停下时要人做什么 */
