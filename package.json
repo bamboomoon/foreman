@@ -1,7 +1,7 @@
 {
   "name": "foreman",
   "productName": "Foreman",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "把 Issue 一路推进到可以合并的 PR",
   "author": "bamboomoon",
   "private": true,

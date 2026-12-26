@@ -66,7 +66,7 @@ describe("团队设置", () => {
     const saved = team({
       trunk: "bot/main",
       dev: { model: "a/b", prompt },
-      reviewers: [{ id: "carbon", model: "a/b", fallback: { model: "c/d", thinking: "high" }, timeoutMinutes: 60 }],
+      reviewers: [{ id: "carbon", model: "a/b", fallback: { model: "c/d", thinking: "high", prompt: "备用审核 {{task}}" }, timeoutMinutes: 60 }],
     });
     const state = parseTeam(renderTeam(saved));
     assert.deepEqual(state.status === "ready" && state.values, saved);

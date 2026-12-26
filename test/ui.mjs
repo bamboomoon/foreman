@@ -139,16 +139,21 @@ try {
     await click("打开会话");
     assert.deepEqual([calls("runJob"), calls("openWorkspace")], [[["o/web", "qa"]], [["p1"]]]);
   });
-  await step("本机没有的模型标出来，并可配置审核者备用模型", async () => {
+  await step("本机没有的模型标出来，并可配置审核者备用模型与备用提示词", async () => {
     await click("web", "nav button");
     await click("审核", "[role=tab]");
     await until(`[...document.querySelectorAll("input")].some((i) => i.value === "gone/x（本机没有）")`, "没标出来");
     await click("设置备用模型");
+    await see("复用主审核者");
     await click("审核者 1 备用的模型", "input");
     await click("Sonnet", "[role=option]");
+    await click("编辑备用提示词");
+    await fill("备用提示词", "备用独立规范 {{task}}");
+    await click("完成");
+    await see("已独立设置");
     await click("保存");
     await see("已保存");
-    assert.deepEqual(calls("saveTeam").at(-1)[2].reviewers[0].fallback, { model: "claude/sonnet" });
+    assert.deepEqual(calls("saveTeam").at(-1)[2].reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
   });
   await step("改模型并保存", async () => {
     await click("开发", "[role=tab]");

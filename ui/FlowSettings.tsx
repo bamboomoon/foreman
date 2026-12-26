@@ -4,6 +4,7 @@ import { IconAlertTriangle, IconPlus, IconTrash, IconX } from "@tabler/icons-rea
 import { useEffect, useState } from "react";
 import type { DesktopState, TeamState } from "../shared/desktop.ts";
 import { agentText } from "../shared/format.ts";
+import { DEFAULT_PROMPTS } from "../shared/prompts.ts";
 import { teamSchema, type AgentChoice, type ProjectEntry, type Team } from "../shared/settings.ts";
 import { AgentPicker, Models } from "./AgentPicker.tsx";
 import { api, useAction, useLoad } from "./api.ts";
@@ -26,7 +27,7 @@ function withPrompt<T extends { prompt?: string | undefined }>(from: T, prompt: 
   const { prompt: _p, ...rest } = from;
   return { ...rest, ...(prompt !== undefined && { prompt }) } as T;
 }
-function withFallback<T extends { fallback?: AgentChoice | undefined }>(from: T, fallback: AgentChoice | undefined): T {
+function withFallback<T extends { fallback?: (AgentChoice & { prompt?: string | undefined }) | undefined }>(from: T, fallback: (AgentChoice & { prompt?: string | undefined }) | undefined): T {
   const { fallback: _f, ...rest } = from;
   return { ...rest, ...(fallback !== undefined && { fallback }) } as T;
 }
@@ -210,7 +211,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                       <Setting label="备用模型" hint="主模型额度用完或重试后仍无法正常执行时自动切换" error={errors.get(`reviewers.${i}.fallback.model`)}>
                         {r.fallback ? (
                           <Row gap={6} wrap="nowrap">
-                            <AgentPicker name={`审核者 ${i + 1} 备用`} value={agentOf(r.fallback)} onChange={(a) => setReviewer(i, withFallback(r, a))} />
+                            <AgentPicker name={`审核者 ${i + 1} 备用`} value={agentOf(r.fallback)} onChange={(a) => setReviewer(i, withFallback(r, withAgent(r.fallback!, a)))} />
                             <Tooltip label="移除备用模型">
                               <ActionIcon variant="subtle" color="gray" size={30} aria-label={`移除审核者 ${i + 1} 的备用模型`} onClick={() => setReviewer(i, withFallback(r, undefined))}>
                                 <IconX size={14} />
@@ -223,6 +224,20 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                           </Button>
                         )}
                       </Setting>
+                      {r.fallback ? (
+                        <Prompt
+                          step="review"
+                          label="备用提示词"
+                          hint="不单独设置时复用主审核者的提示词，适合主备属于不同提供方的场景"
+                          defaultValue={r.prompt ?? DEFAULT_PROMPTS.review}
+                          defaultText="复用主审核者"
+                          customText="已独立设置"
+                          resetText="复用主审核者"
+                          value={r.fallback.prompt}
+                          error={errors.get(`reviewers.${i}.fallback.prompt`)}
+                          onChange={(prompt) => setReviewer(i, withFallback(r, withPrompt(r.fallback!, prompt)))}
+                        />
+                      ) : null}
                       <Setting label="超时" error={errors.get(`reviewers.${i}.timeoutMinutes`)}><Count label={`审核者 ${i + 1} 的超时`} unit="分钟" value={r.timeoutMinutes} onChange={(timeoutMinutes) => setReviewer(i, { ...r, timeoutMinutes })} /></Setting>
                       <Prompt step="review" value={r.prompt} error={errors.get(`reviewers.${i}.prompt`)} onChange={(prompt) => setReviewer(i, withPrompt(r, prompt))} />
                     </Panel>

@@ -95,11 +95,15 @@ export class Loader {
         settings: flowSettings(team),
         jobs: team.jobs,
         joinJobs: entry.jobs,
-        prompts: {
-          ...(team.dev.prompt && { dev: team.dev.prompt }),
-          ...(team.rework.prompt && { rework: team.rework.prompt }),
-          reviewers: Object.fromEntries(team.reviewers.flatMap((r) => (r.prompt ? [[r.id, r.prompt]] : []))),
-        },
+        prompts: (() => {
+          const reviewerFallbacks = Object.fromEntries(team.reviewers.flatMap((r) => (r.fallback?.prompt ? [[r.id, r.fallback.prompt]] : [])));
+          return {
+            ...(team.dev.prompt && { dev: team.dev.prompt }),
+            ...(team.rework.prompt && { rework: team.rework.prompt }),
+            reviewers: Object.fromEntries(team.reviewers.flatMap((r) => (r.prompt ? [[r.id, r.prompt]] : []))),
+            ...(Object.keys(reviewerFallbacks).length > 0 && { reviewerFallbacks }),
+          };
+        })(),
         forge: parts.forge,
         sessions: parts.sessions,
         ...(limit !== undefined && { limit }),

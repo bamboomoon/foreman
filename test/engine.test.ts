@@ -296,6 +296,41 @@ describe("调度循环", () => {
     assert.deepEqual(cleared, ["claude"]);
     assert.deepEqual(e.board().quotas, []);
   });
+  it("备用审核者支持独立提示词，未设置时复用主审核者提示词", async () => {
+    const w = new World();
+    const task = w.queued(1);
+    task.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    task.issue!.labels = { "auto:in-progress": 1 };
+    task.journal.push({ round: 1, type: "adopted" });
+    task.pr = {
+      number: 10, state: "open", draft: false, head: "h1", headAt: 1, stacked: false,
+      labels: { "auto:pr": 1, "auto:reviewing": 1 }, ci: "passed", mergeable: "clean", verdicts: [], feedback: [],
+    };
+    w.locals.set("issue:1", { workspace: { clean: true, base: "ready" }, sessions: [] });
+    const startedTexts: Record<string, string> = {};
+    const project = w.project({
+      settings: {
+        ...w.project().settings,
+        reviewers: [
+          { id: "a", model: "p1/ra", account: "p1", fallback: { model: "p2/fa", account: "p2" } },
+          { id: "b", model: "p1/rb", account: "p1", fallback: { model: "p2/fb", account: "p2" } },
+        ],
+      },
+      prompts: {
+        reviewers: { a: "主提示词A {{task}}", b: "主提示词B {{task}}" },
+        reviewerFallbacks: { a: "独立备用提示词A {{task}}" },
+      },
+    });
+    const read = project.sessions.read.bind(project.sessions);
+    project.sessions.read = async (snap) => ({ ...(await read(snap)), quota: { p1: Date.now() + 60_000 } });
+    project.sessions.start = async (_snap, launch) => {
+      startedTexts[launch.reviewer!] = launch.text;
+    };
+    const e = engine([project]);
+    await e.tick();
+    assert.match(startedTexts["a"] ?? "", /独立备用提示词A/);
+    assert.match(startedTexts["b"] ?? "", /主提示词B/);
+  });
   it("有单没读到时不接新单，已有的照做", async () => {
     const w = new World();
     w.queued(1).claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });

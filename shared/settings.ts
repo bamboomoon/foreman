@@ -59,7 +59,7 @@ export const teamSchema = z.object({
   reviewers: z
     .array(agent.extend({
       id: z.string().regex(/^[\w.-]+$/, "只能用字母、数字、点、横线和下划线"),
-      fallback: agent.optional(),
+      fallback: agent.extend({ prompt }).optional(),
       prompt,
       timeoutMinutes: minutes(60),
     }))

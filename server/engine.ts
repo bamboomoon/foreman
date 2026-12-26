@@ -18,7 +18,7 @@ export interface Project {
   repo: string;
   trunk: string;
   /** 设置页里改过的提示词，没改的用默认 */
-  prompts: { dev?: string; rework?: string; reviewers: Record<string, string> };
+  prompts: { dev?: string; rework?: string; reviewers: Record<string, string>; reviewerFallbacks?: Record<string, string> };
   /** 本机在这个项目里同时做几张单 */
   limit?: number;
   /** 只记录打算做什么，什么都不写 */
@@ -480,7 +480,7 @@ export class Engine {
       }
       case "send": {
         const session = local.sessions.find((s) => s.id === action.session) ?? {};
-        return sessions.send(snapshot, action.session, action.key, this.text(item, action.prompt, true, session));
+        return sessions.send(snapshot, action.session, action.key, this.text(item, action.prompt, true, { ...session, key: action.key }));
       }
       case "resume":
         return sessions.resume(action.session);
@@ -493,7 +493,7 @@ export class Engine {
     }
   }
 
-  private text({ project, snapshot, observed }: Item, prompt: Extract<Action, { type: "start" }>["prompt"], resuming: boolean, { head, reviewer }: { head?: string; reviewer?: string }): string {
+  private text({ project, snapshot, observed }: Item, prompt: Extract<Action, { type: "start" }>["prompt"], resuming: boolean, { head, reviewer, key }: { head?: string; reviewer?: string; key?: string }): string {
     const c: PromptContext = {
       repo: project.repo,
       words: project.forge.words,
@@ -509,7 +509,11 @@ export class Engine {
       case "dev": return devPrompt(c, prompts.dev);
       case "rework": return reworkPrompt(c, { cause: reworks.at(-1)!.cause, attempt: reworks.length }, prompts.rework);
       case "review":
-      case "recheck": return reviewPrompt(c, { head: head!, recheck: prompt === "recheck", stacked: snapshot.task.pr!.stacked }, prompts.reviewers[reviewer!]);
+      case "recheck": {
+        const isFallback = key?.split("/")[7] === "fallback";
+        const template = (isFallback ? prompts.reviewerFallbacks?.[reviewer!] : undefined) ?? prompts.reviewers[reviewer!];
+        return reviewPrompt(c, { head: head!, recheck: prompt === "recheck", stacked: snapshot.task.pr!.stacked }, template);
+      }
       case "tidy": return tidyPrompt(c);
       case "verdict": return verdictPrompt(head!);
     }
