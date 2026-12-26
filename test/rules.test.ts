@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { decide, stageOf, type Context } from "../server/flow.ts";
-import type { ReworkCause,
-  Action, Claim, Dependency, Issue, JournalEntry, Limits, Local, Outcome, PullRequest, Session, Task,
+import {
+  QUOTA_RESUME_BUFFER,
+  type ReworkCause,
+  type Action, type Claim, type Dependency, type Issue, type JournalEntry, type Limits, type Local, type Outcome, type PullRequest, type Session, type Task,
 } from "../server/model.ts";
 import { claimOffer, currentClaim, dependencyState } from "../server/ownership.ts";
 import { plan } from "../server/scheduler.ts";
@@ -514,11 +516,17 @@ describe("会话", () => {
     assert.equal(stopReason(run(task(), local([{ ...stuck, stopRequestedAt: NOW - 6 * MINUTE }]))), "session_stuck");
   });
 
-  test("额度用完：打标签，状态不变，不自己续跑；会话继续后移除标签", () => {
-    const held = local([worked("dev/0/0", undefined, { state: "quota" })]);
+  test("额度用完：打标签，状态不变；到恢复时间加缓冲后自动发继续，暂停时不发；会话继续后移除标签", () => {
+    const until = NOW + 10 * MINUTE;
+    const held = local([worked("dev/0/0", undefined, { state: "quota", quotaUntil: until })]);
     assert.deepEqual(run(task(), held), [{ type: "label", target: "issue", add: ["auto:quota"], remove: [] }]);
     const t = task({ issue: issue({ labels: { "auto:in-progress": 11, "auto:quota": 12 } }) });
-    assert.deepEqual(run(t, held), []);
+    // 未到恢复时间 + 缓冲：不发 resume
+    assert.deepEqual(run(t, held, { now: until + QUOTA_RESUME_BUFFER - 1 }), []);
+    // 到点：自动发 resume
+    assert.deepEqual(run(t, held, { now: until + QUOTA_RESUME_BUFFER }), [{ type: "resume", session: "s1" }]);
+    // 本机或项目暂停时：到点也不发 resume
+    assert.deepEqual(run(t, held, { now: until + QUOTA_RESUME_BUFFER, paused: true }), []);
     const running = local([worked("dev/0/0", undefined, { state: "running", lastActivityAt: NOW })]);
     assert.deepEqual(run(t, running), [{ type: "label", target: "issue", add: [], remove: ["auto:quota"] }]);
   });

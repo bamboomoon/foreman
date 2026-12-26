@@ -1,4 +1,6 @@
-import type { Time } from "../model.ts";
+import { QUOTA_RESUME_BUFFER, type Time } from "../model.ts";
+
+export { QUOTA_RESUME_BUFFER };
 
 const EXHAUSTED = /\b(?:hit your (?:[\w-]+ )?limit|(?:usage|session|weekly|5-hour|rate) limit reached|quota reached|quota exceeded|exceeded your (?:current )?quota)\b/i;
 const HOUR = 3_600_000;

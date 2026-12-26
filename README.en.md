@@ -97,6 +97,7 @@ Open **Needs attention** in the sidebar, read the question on the right, enter y
 ### Pause or stop a running task
 
 - **Pause temporarily**: Open a running task owned by this machine and click **Pause** in the top-right header to stop all active sessions for that task and freeze its progress. Click **Resume** when you want Foreman to continue.
+- **Quota auto-resume and manual resume**: When a session hits a model quota limit, Foreman automatically sends "继续" after the parsed reset time plus a 2-minute buffer (skipped while paused), shows the estimated resume time on the detail page, and provides a **续跑** button in the header to resume earlier.
 - **Stop permanently**: Use **Stop** (when a PR exists) or **Close** (before a PR exists) from the top-right menu. You can also close the issue or PR directly on GitHub, or remove the `auto:pr` label from the PR.
 
 ### Share work across multiple machines

@@ -58,6 +58,12 @@ const MUTANTS: Record<string, Core> = {
   别的原因也换会话: { ...core, decide: (task, local, ctx) => core.decide(task, { ...local, sessions: local.sessions.filter((s) => s.role !== "writer" || s.state === "running") }, ctx) },
   不理会继续: facts((t) => t.pr && delete t.pr.labels["auto:resume"]),
   单子暂停不停会话: { ...core, decide: (task, local, ctx) => core.decide(task, local, { ...ctx, taskPaused: false }) },
+  限额到点不续跑: { ...core, decide: (task, local, ctx) => core.decide(task, local, ctx).filter((a) => a.type !== "resume") },
+  限额没到点就续跑: {
+    ...core,
+    decide: (task, local, ctx) =>
+      core.decide(task, { ...local, sessions: local.sessions.map((s) => (s.state === "quota" ? { ...s, quotaUntil: 0 } : s)) }, ctx),
+  },
 };
 
 /** 次数上限很低时才容易走到 */

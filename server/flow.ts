@@ -3,6 +3,7 @@ import {
   BLOCKED_REASONS,
   ISSUE_STATUS,
   PR_STATUS,
+  QUOTA_RESUME_BUFFER,
   type Action,
   type Agent,
   type FlowSettings,
@@ -187,10 +188,13 @@ class Decision {
       if (this.sessions.some((s) => s.state === "running" || s.state === "quota")) return stops;
       return [append({ type: "stop", reason: "dependency_void", voided })];
     }
-    // 程序不续跑，等人或 Usage Auto Resume 让会话继续；不是程序派的活不用等
-    if (this.sessions.some((s) => s.state === "quota" && s.turns.length > 0)) {
+    // 额度用完的会话：打标签并等恢复时间 + 缓冲到达后自动发“继续”；不是程序派的活不用等
+    const quota = this.sessions.filter((s) => s.state === "quota" && s.turns.length > 0);
+    if (quota.length) {
       this.quotaHeld = true;
-      return [];
+      return quota
+        .filter((s) => s.quotaUntil !== undefined && this.ctx.now >= s.quotaUntil + QUOTA_RESUME_BUFFER)
+        .map((s): Action => ({ type: "resume", session: s.id }));
     }
     const running = this.sessions.filter((s) => s.state === "running");
     if (running.length) return this.watch(running);
@@ -465,7 +469,7 @@ class Decision {
     const { now, paused } = this.ctx;
     const human = this.sessions.some((s) => s.humanAt !== undefined && now - s.humanAt < HUMAN_QUIET);
     return step.filter((a) => {
-      if (paused && (a.type === "start" || a.type === "send")) return false;
+      if (paused && (a.type === "start" || a.type === "send" || a.type === "resume")) return false;
       if (!human) return true;
       if (a.type === "append") return a.entry.type !== "stop";
       return !(a.type === "send" || a.type === "stop" || a.type === "discard-reviews" ||

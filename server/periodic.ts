@@ -5,6 +5,7 @@ import type { Job } from "../shared/settings.ts";
 import type { Forge, RunClaim } from "./forge/forge.ts";
 import { marker, readMarker } from "./forge/markers.ts";
 import type { Agent, Time } from "./model.ts";
+import { QUOTA_RESUME_BUFFER } from "./sessions/quota.ts";
 import type { LocalRun, Sessions } from "./sessions/sessions.ts";
 
 export type RunStatus = "running" | "quota" | "ok" | "failed" | "skipped";
@@ -268,6 +269,10 @@ export class Periodic {
     }
     if (session.state === "quota") {
       await this.update(forge, ctx, run, "quota");
+      if (!ctx.paused && session.quotaUntil !== undefined && now >= session.quotaUntil + QUOTA_RESUME_BUFFER) {
+        await sessions.resume(session.id);
+        this.say(project, mark.name, "额度恢复时间已到，发送继续");
+      }
       return false;
     }
     if (session.state !== "ended") {

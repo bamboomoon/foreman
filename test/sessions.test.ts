@@ -247,12 +247,23 @@ describe("本机会话", () => {
     assert.equal((await s.read(snapshot())).local.sessions[0]!.turns.at(-1)!.outcome!.kind, "crashed");
   });
 
-  it("额度记在派活时的账号上", async () => {
+  it("额度记在派活时的账号上，并透传 quotaUntil；resume 发送不带前缀的继续且不计入 humanAt", async () => {
     const s = await begun();
     tool.reply("s1", "Usage limit reached");
     const { local, quota } = await s.read(snapshot());
     assert.equal(local.sessions[0]!.state, "quota");
+    assert.equal(local.sessions[0]!.quotaUntil, quota["claude"]);
     assert.deepEqual(Object.keys(quota), ["claude"]);
+
+    await s.resume("s1");
+    const msgs = tool.get("s1").log.filter((e) => e.type === "message");
+    assert.equal(msgs.length, 2);
+    assert.match(msgs[1]!.id!, /^resume:/);
+    const after = (await s.read(snapshot())).local.sessions[0]!;
+    assert.equal(after.state, "running");
+    assert.equal(after.quotaUntil, undefined);
+    assert.equal(after.humanAt, undefined);
+    assert.equal(after.turns.length, 1);
   });
 
   it("归档后忘掉这张单；有未提交内容时归档失败，记录还在", async () => {

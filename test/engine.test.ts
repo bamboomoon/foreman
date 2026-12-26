@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Engine, type Project, type Setup } from "../server/engine.ts";
 import type { Forge, Snapshot } from "../server/forge/forge.ts";
-import type { FlowSettings, Local, Task } from "../server/model.ts";
+import { QUOTA_RESUME_BUFFER, type FlowSettings, type Local, type Task } from "../server/model.ts";
 import { currentClaim } from "../server/ownership.ts";
 import type { Sessions } from "../server/sessions/sessions.ts";
 
@@ -98,6 +98,7 @@ class World {
         this.locals.get(task.ref)!.sessions.push({ id: "s", role: "writer", state: "running", startedAt: now, lastActivityAt: now, turns: [{ key }] });
       },
       send: async (_s, _id, key) => this.call("send", key),
+      resume: async (id) => this.call("resume", id),
       stop: async (id) => this.call("stop", id),
       choose: async (id) => this.call("choose", id),
       discard: async () => this.call("discard"),
@@ -231,6 +232,42 @@ describe("调度循环", () => {
     // 排队的单子不能暂停
     w.queued(2);
     await assert.rejects(e.setTaskPaused("o/r", "issue:2", true), /不能暂停/);
+  });
+  it("限额到点自动续跑，以及详情页手动续跑", async () => {
+    const w = new World();
+    const task = w.queued(1);
+    task.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    task.issue!.labels = { "auto:in-progress": 1, "auto:quota": 2 };
+    const now = Date.now();
+    w.locals.set("issue:1", {
+      workspace: { clean: true, base: "ready" },
+      sessions: [{ id: "s1", role: "writer", state: "quota", quotaUntil: now + 60 * 60_000, startedAt: now, lastActivityAt: now, turns: [{ key: "issue:1/1/dev/0/0" }] }],
+    });
+    const project = w.project();
+    project.sessions.resume = async (id) => {
+      w.calls.push(`resume ${id}`);
+      const s = w.locals.get("issue:1")!.sessions.find((x) => x.id === id)!;
+      s.state = "running";
+      delete s.quotaUntil;
+    };
+    const e = engine([project]);
+    // 未到点时不自动续跑，但面板标记 quota 且可手动续跑
+    await e.tick();
+    assert.deepEqual(w.calls, []);
+    assert.equal(e.board().cards[0]!.quota, true);
+
+    await e.resumeQuota("o/r", "issue:1");
+    assert.deepEqual(w.calls, ["resume s1"]);
+    assert.equal(e.board().cards[0]!.quota, undefined);
+    // 已不在 quota 状态时，再次手动续跑报错
+    await assert.rejects(e.resumeQuota("o/r", "issue:1"), /没有因额度用完而停住的会话/);
+
+    // 到点后由 tick 自动触发 resume
+    w.calls = [];
+    w.locals.get("issue:1")!.sessions[0]!.state = "quota";
+    w.locals.get("issue:1")!.sessions[0]!.quotaUntil = Date.now() - QUOTA_RESUME_BUFFER - 1000;
+    await e.tick();
+    assert.ok(w.calls.includes("resume s1"));
   });
   it("有单没读到时不接新单，已有的照做", async () => {
     const w = new World();

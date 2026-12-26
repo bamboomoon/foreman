@@ -305,6 +305,13 @@ export class Desktop implements Handlers {
     void this.tick();
   };
 
+  resumeQuota: Api["resumeQuota"] = async (repo, ref) => {
+    await this.engine.resumeQuota(repo, ref);
+    this.log(`${repo} ${ref} 已发送继续，恢复限额会话`);
+    this.o.changed?.();
+    void this.tick();
+  };
+
   answer: Api["answer"] = async (repo, ref, text) => {
     await this.engine.answer(repo, ref, text);
     this.log(`${repo} ${ref} 已答复并继续`);

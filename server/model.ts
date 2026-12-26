@@ -1,6 +1,8 @@
 /** 一张单的事实、设置和动作。时间都是毫秒；平台上的时间用平台给的，不用本机时钟。 */
 
 export type Time = number;
+/** 限额恢复后再多等一会儿发“继续”，避免整点时钟偏差重撞限额 */
+export const QUOTA_RESUME_BUFFER: Time = 2 * 60_000;
 /** `issue:12` 或 `pr:34` */
 export type Ref = string;
 
@@ -144,6 +146,8 @@ export interface Session {
   /** 审核的提交 */
   head?: string;
   state: "running" | "ended" | "quota" | "unknown";
+  /** 仅 state === "quota" 时存在，解析出的额度恢复时间 */
+  quotaUntil?: Time;
   startedAt: Time;
   lastActivityAt: Time;
   /** 人最近一次发消息 */
@@ -223,6 +227,8 @@ export type Action =
   | { type: "start"; key: string; prompt: Prompt; role: Session["role"]; agent: Agent; reviewer?: string; head?: string }
   /** 在已有会话里派一件新活 */
   | { type: "send"; session: string; key: string; prompt: Prompt }
+  /** 向因额度用完而停住的会话发送“继续” */
+  | { type: "resume"; session: string }
   | { type: "stop"; session: string; reason?: "paused" }
   /** 审核会话改了文件：这些结论作废，工作树恢复到待审提交 */
   | { type: "discard-reviews"; sessions: string[] }

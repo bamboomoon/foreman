@@ -48,9 +48,10 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
   return (
     <nav className="side" aria-label="主导航">
       <div className="drag" />
-      <Row gap={8} px={10} pb={10} wrap="nowrap">
+      <Row gap={8} px={10} pb={10} wrap="nowrap" align="center">
         <img src={appIcon} alt="" width={20} height={20} />
         <Text size="sm" fw={700} lts={-0.2}>Foreman</Text>
+        <span className="side-version">v{__APP_VERSION__}</span>
       </Row>
 
       <ScrollArea flex={1} scrollbarSize={5}>

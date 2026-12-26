@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Snapshot } from "../forge/forge.ts";
 import { roleOf } from "../flow.ts";
 import { Git } from "../git.ts";
@@ -153,14 +154,16 @@ export class LocalSessions implements Sessions {
     const lastMessageAt = entries.findLast((e) => e.type === "message")?.at ?? createdAt;
     // 停过之后又派了新活，那次停止就不算了
     const stopped = stopAt !== undefined && stopAt >= lastMessageAt;
+    const state = running ? "running" : quotaUntil !== undefined && !stopped ? "quota" : "ended";
     const session: Session = {
       id: tool.id,
       role,
-      state: running ? "running" : quotaUntil !== undefined && !stopped ? "quota" : "ended",
+      state,
       startedAt: createdAt,
       // 停下之后 updatedAt 会因为别的原因变，不能算活动
       lastActivityAt: Math.max(entries.at(-1)?.at ?? createdAt, running ? tool.updatedAt : 0),
       ...facts,
+      ...(state === "quota" && quotaUntil !== undefined && { quotaUntil }),
       ...(reviewer !== undefined && { reviewer }),
       ...(head !== undefined && { head }),
       ...(stopped && { stopRequestedAt: stopAt }),
@@ -280,6 +283,10 @@ export class LocalSessions implements Sessions {
     this.records.data.sent[id] = {};
     this.records.save();
     await this.tool.send(session, id, text);
+  }
+
+  async resume(session: string): Promise<void> {
+    await this.tool.send(session, `resume:${randomUUID()}`, "继续");
   }
 
   async stop(session: string, reason?: "paused"): Promise<void> {

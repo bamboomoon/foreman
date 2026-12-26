@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, test } from "node:test";
 import { completeJobs, parseRecord, Periodic, renderRecord, withRun, type PeriodicProject, type Run } from "../server/periodic.ts";
 import type { Forge, RunClaim } from "../server/forge/forge.ts";
-import type { Session } from "../server/model.ts";
+import { QUOTA_RESUME_BUFFER, type Session } from "../server/model.ts";
 import type { LocalRun, RunMark, Sessions } from "../server/sessions/sessions.ts";
 import { fillJob, JOB_TEMPLATES, latestSlot, nextSlot, scheduleText, unknownJobPlaceholders } from "../shared/jobs.ts";
 import { teamSchema, type Job } from "../shared/settings.ts";
@@ -160,6 +160,13 @@ class Machine {
         const run = this.runs.find((r) => r.session?.id === session)!;
         run.session = { ...run.session!, stopRequestedAt: sim.now, state: "ended", turns: [{ key: "k", outcome: { kind: "crashed" } }] };
       }),
+      resume: (session: string) => sim.io(() => {
+        const run = this.runs.find((r) => r.session?.id === session);
+        if (!run?.session || run.session.state !== "quota") return;
+        run.session = { ...run.session, state: "running", lastActivityAt: sim.now };
+        delete run.session.quotaUntil;
+        run.ends = sim.now + HOUR;
+      }),
       settleRun: ({ mark, clean }: LocalRun) => sim.io(() => {
         const run = this.runs.find((r) => r.mark.slot === mark.slot)!;
         assert.ok(run.clean || !clean, "归档了没推送的内容");
@@ -178,11 +185,10 @@ class Machine {
 
   private progress(run: FakeRun): Session {
     const s = run.session!;
-    if (s.state === "ended" || this.sim.now < run.ends || run.ending === "hang") return s;
+    if (s.state === "ended" || s.state === "quota" || this.sim.now < run.ends || run.ending === "hang") return s;
     if (run.ending === "quota") {
       run.ending = "finished";
-      run.ends = this.sim.now + this.sim.random() * 40 * HOUR;
-      return (run.session = { ...s, state: "quota" });
+      return (run.session = { ...s, state: "quota", quotaUntil: this.sim.now + this.sim.random() * 40 * HOUR });
     }
     return (run.session = { ...s, state: "ended", lastActivityAt: this.sim.now, turns: [{ key: "k", outcome: { kind: run.ending } }] });
   }
@@ -226,6 +232,48 @@ async function simulate(seed: number, mutate?: Mutate): Promise<void> {
   assert.equal(sim.labels.has("auto:quota"), false);
   assert.equal(sim.labels.has("auto:failed"), runs[0]!.status === "failed", "标签和最近一次的结果不一致");
 }
+
+test("定时任务限额到点自动续跑，暂停时不自动续跑", async () => {
+  let now = START + 3 * HOUR;
+  const quotaUntil = now + HOUR;
+  const resumed: string[] = [];
+  let body = renderRecord(job(), { runs: [{ slot: START + 3 * HOUR, status: "running", machine: "m", by: "甲", startedAt: START + 3 * HOUR }] });
+  const labels = new Set<string>();
+  const forge = {
+    issueBody: async () => body,
+    setIssueBody: async (_n: number, b: string) => { body = b; },
+    label: async (_n: number, add: string[], remove: string[]) => { add.forEach((l) => labels.add(l)); remove.forEach((l) => labels.delete(l)); },
+    runClaims: async () => [],
+    dropRunClaims: async () => {},
+  } as unknown as Forge;
+  const run: LocalRun = {
+    mark: { job: "qa", name: "每日 QA", issue: 5, slot: START + 3 * HOUR, head: "h", timeout: 2 * HOUR },
+    workspaceId: "w",
+    clean: true,
+    session: { id: "s1", role: "writer", state: "quota", quotaUntil, startedAt: START + 3 * HOUR, lastActivityAt: now, turns: [{ key: "k" }] },
+  };
+  const sessions = {
+    runs: async () => [run],
+    resume: async (id: string) => { resumed.push(id); },
+  } as unknown as Sessions;
+  const project: PeriodicProject = { repo: "o/r", trunk: "main", dryRun: false, jobs: [job({ enabled: false })], joinJobs: true, forge, sessions };
+  const periodic = new Periodic({ log: () => {}, now: () => now, wait: async () => {} });
+
+  // 未到恢复时间 + 缓冲：打 auto:quota 但不续跑
+  now = quotaUntil + QUOTA_RESUME_BUFFER - 1;
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  assert.equal(labels.has("auto:quota"), true);
+  assert.deepEqual(resumed, []);
+
+  // 到点但本机暂停：不续跑
+  now = quotaUntil + QUOTA_RESUME_BUFFER;
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: true });
+  assert.deepEqual(resumed, []);
+
+  // 到点且未暂停：自动续跑
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  assert.deepEqual(resumed, ["s1"]);
+});
 
 test("多台机器随机抢：每次只跑一遍，都有结果", async () => {
   for (let seed = 0; seed < Number(process.env["SEEDS"] ?? 60); seed++) await simulate(seed).catch((e: Error) => { throw new Error(`seed ${seed}：${e.message}`, { cause: e }); });

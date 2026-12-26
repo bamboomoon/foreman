@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { visible, duration, timeText, trialText } from "../shared/format.ts";
 import { cardOf, commandsOf, labelChange } from "../server/board.ts";
 import { lastWriter } from "../server/flow.ts";
-import type { JournalEntry, Local, PullRequest, Session, Task } from "../server/model.ts";
+import { QUOTA_RESUME_BUFFER, type JournalEntry, type Local, type PullRequest, type Session, type Task } from "../server/model.ts";
 import { settings } from "./world.ts";
 
 const NOW = 10_000_000;
@@ -81,6 +81,19 @@ describe("卡片上的机器和会话", () => {
     assert.equal(lastWriter([chosen, b])!.id, "a");
     assert.equal(lastWriter([chosen, { ...b, lastActivityAt: 40 }])!.id, "b");
     assert.deepEqual(card(task(), { sessions: [chosen, b, session("r", { role: "review" })] })!.writers.map((w) => [w.id, w.current]), [["a", true], ["b", false]]);
+  });
+  it("额度用完时标记 quota，并展示预计自动续跑时间", () => {
+    const quotaUntil = NOW + 30 * 60_000;
+    const expected = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(quotaUntil + QUOTA_RESUME_BUFFER);
+    const t = task({ issue: { open: true, labels: { "auto:in-progress": 200, "auto:quota": 210 }, dependencies: [], hasOpenChildren: false } });
+    const q = session("s1", { state: "quota", quotaUntil, turns: [{ key: "issue:7/1/dev/0/0" }] });
+    const c = card(t, { sessions: [q] })!;
+    assert.equal(c.quota, true);
+    assert.deepEqual(c.hints, [`模型额度用完，预计 ${expected} 自动续跑`]);
+    // 别的机器的单子不给本机续跑标记，也不展示本机预计时间
+    const other = card(t, { sessions: [] }, { machine: "别的" })!;
+    assert.equal(other.quota, undefined);
+    assert.deepEqual(other.hints, ["模型额度用完，等会话继续"]);
   });
 });
 

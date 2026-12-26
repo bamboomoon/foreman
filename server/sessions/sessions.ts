@@ -57,6 +57,8 @@ export interface Sessions {
   prepareBase(snapshot: Snapshot): Promise<void>;
   start(snapshot: Snapshot, launch: Launch): Promise<void>;
   send(snapshot: Snapshot, session: string, key: string, text: string): Promise<void>;
+  /** 向因额度用完而停住的会话发送“继续” */
+  resume(session: string): Promise<void>;
   stop(session: string, reason?: "paused"): Promise<void>;
   /** 人指定返工回到这个会话 */
   choose(session: string): Promise<void>;

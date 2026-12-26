@@ -187,6 +187,23 @@ export class Engine {
     this.savePaused(keyOf(item), claim.round);
   }
 
+  /** 手动向因额度用完而停住的会话发送“继续”（仅限本机归属） */
+  async resumeQuota(repo: string, ref: Ref): Promise<void> {
+    const project = this.projectOf(repo);
+    const item = await this.read(project, ref);
+    if (!item) throw new Error("读取不到这张单，稍后再试");
+    this.seen.set(keyOf(item), item);
+    const claim = currentClaim(item.snapshot.task);
+    const stage = stageOf(item.snapshot.task);
+    const working = stage === "developing" || stage === "checking" || stage === "fixing";
+    const targets = item.observed.local.sessions.filter((s) => s.state === "quota" && s.turns.length > 0);
+    if (!claim || claim.machine !== this.setup!.machine.id || !working || this.isTaskPaused(item) || !targets.length) {
+      throw new Error("这张单现在没有因额度用完而停住的会话，看一下最新状态再操作");
+    }
+    for (const s of targets) await project.sessions.resume(s.id);
+    await this.look(project, ref);
+  }
+
   /** 面板上的按钮，等同于人改标签 */
   async command(repo: string, ref: Ref, command: Command): Promise<void> {
     const project = this.projectOf(repo);
@@ -398,7 +415,7 @@ export class Engine {
   /** 除了停会话，每个动作前都重新核对归属；启动或续接前也核对是否刚被暂停 */
   private async allowed(item: Item, action: Action): Promise<boolean> {
     if (action.type === "stop") return true;
-    if ((action.type === "start" || action.type === "send") && this.isTaskPaused(item)) return false;
+    if ((action.type === "start" || action.type === "send" || action.type === "resume") && this.isTaskPaused(item)) return false;
     const { project, ref, snapshot } = item;
     const owner = await project.forge.owner(ref);
     if (owner === undefined && !currentClaim(snapshot.task)) return action.type === "note";
@@ -452,6 +469,8 @@ export class Engine {
         const session = local.sessions.find((s) => s.id === action.session) ?? {};
         return sessions.send(snapshot, action.session, action.key, this.text(item, action.prompt, true, session));
       }
+      case "resume":
+        return sessions.resume(action.session);
       case "stop":
         return sessions.stop(action.session, action.reason);
       case "discard-reviews":
@@ -517,6 +536,7 @@ function describe(action: Action): string {
   switch (action.type) {
     case "start": return `开会话 ${action.key}（${action.agent.model}）`;
     case "send": return `续接会话 ${action.key}`;
+    case "resume": return "向限额停住的会话发送继续";
     case "label": return `标签 ${action.target} ${[...action.add.map((l) => `+${l}`), ...action.remove.map((l) => `-${l}`)].join(" ")}`;
     case "append": return `记录 ${JSON.stringify(action.entry)}`;
     default: return JSON.stringify(action);
@@ -529,6 +549,7 @@ function intentOf(actions: Action[], task: Task): string {
     a.type === "start" ? [`开会话：${titleOf(a.key, task, a.reviewer)}（${a.agent.model}）`] : a.type === "send" ? [`接着原来的会话：${titleOf(a.key, task)}`] : []);
   if (work.length) return work.join("；");
   const has = (type: Action["type"]) => actions.some((a) => a.type === type);
+  if (has("resume")) return "向限额停住的会话发送继续";
   if (has("archive")) return "归档工作区";
   if (has("prepare-base")) return "准备工作区";
   if (has("stop")) return "停掉会话";

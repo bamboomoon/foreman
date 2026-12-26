@@ -8,7 +8,7 @@ import { decide } from "../server/flow.ts";
 import type {
   Action, Dependency, FlowSettings, Label, Labels, Limits, Local, Outcome, PullRequest, Session, Task, Verdict,
 } from "../server/model.ts";
-import { ISSUE_STATUS, PR_STATUS } from "../server/model.ts";
+import { ISSUE_STATUS, PR_STATUS, QUOTA_RESUME_BUFFER } from "../server/model.ts";
 import { plan } from "../server/scheduler.ts";
 
 export const MINUTE = 60_000;
@@ -183,7 +183,10 @@ export class World {
 
   local(m: Machine, ref: string): Local {
     const workspace = m.workspaces.get(ref);
-    return structuredClone({ sessions: m.sessions.filter((s) => s.ref === ref), ...(workspace && { workspace }) });
+    const sessions = m.sessions
+      .filter((s) => s.ref === ref)
+      .map(({ quotaUntil, ...s }) => ({ ...s, ...(s.state === "quota" && quotaUntil !== undefined && { quotaUntil }) }));
+    return structuredClone({ sessions, ...(workspace && { workspace }) });
   }
 
   // ---- 一台机器的一轮 ----
@@ -242,7 +245,7 @@ export class World {
       if (this.owner(read) !== m.id) this.check(false, `${m.id} 不拥有 ${ref}，却要执行 ${a.type}`);
       return false;
     }
-    if ((a.type === "start" || a.type === "send") && this.isTaskPaused(m, task)) {
+    if ((a.type === "start" || a.type === "send" || a.type === "resume") && this.isTaskPaused(m, task)) {
       if (wasPaused) this.check(false, `${m.id} 已暂停 ${ref}，却要执行 ${a.type}`);
       return false;
     }
@@ -310,6 +313,16 @@ export class World {
         this.launch(m, truth, read, s.role, a.key);
         s.turns.push({ key: a.key });
         this.resumeSession(s);
+        break;
+      }
+      case "resume": {
+        const s = m.sessions.find((x) => x.id === a.session)!;
+        this.check(
+          s.state === "quota" && s.quotaUntil !== undefined && this.now >= s.quotaUntil + QUOTA_RESUME_BUFFER,
+          `${m.id} ${ref} 限额未到自动续跑时间就发了 resume`,
+        );
+        this.resumeSession(s);
+        this.count("quota-resume");
         break;
       }
       case "stop": {
@@ -422,18 +435,7 @@ export class World {
     s.driven = true;
     s.lastActivityAt = this.now;
     delete s.stopRequestedAt;
-  }
-
-  private quotaBack(s: SimSession): boolean {
-    return s.state === "quota" && s.quotaUntil! <= this.now;
-  }
-
-  /** 额度恢复后，程序以外的人或插件让会话继续 */
-  private continueSession(m: Machine, s: SimSession): void {
-    this.note(`${m.id} ${s.ref} 会话 ${s.id} 额度恢复，被外面叫醒`);
-    this.resumeSession(s);
-    // 认不出来源的会话算人开的，不算程序启动的
-    s.driven = s.turns.length > 0;
+    delete s.quotaUntil;
   }
 
   private endSession(s: SimSession, outcome?: Outcome): void {
@@ -508,8 +510,8 @@ export class World {
     if (r < 0.62) return this.advance(this.pick(this.machines)!);
     if (r < 0.8) {
       const m = this.pick(this.machines)!;
-      const s = this.pick(m.sessions.filter((x) => x.state === "running" || this.quotaBack(x)));
-      if (s && m.up) s.state === "running" ? this.finish(m, s, false) : this.continueSession(m, s);
+      const s = this.pick(m.sessions.filter((x) => x.state === "running"));
+      if (s && m.up) this.finish(m, s, false);
       return;
     }
     if (r < 0.88) {
@@ -675,7 +677,6 @@ export class World {
       for (const m of this.machines) {
         for (const s of m.sessions) {
           if (s.state === "running") this.finish(m, s, true);
-          else if (this.quotaBack(s)) this.continueSession(m, s);
         }
         for (const _ of this.tick(m));
       }

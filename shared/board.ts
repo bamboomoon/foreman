@@ -55,6 +55,8 @@ const cardSchema = z.object({
   workspaceId: z.string().optional(),
   /** 这张单在本机被单独暂停了 */
   paused: z.boolean().optional(),
+  /** 本机有因额度用完而停住的会话，可直接续跑 */
+  quota: z.boolean().optional(),
   /** 返工可以回到哪些会话，两个以上才给选 */
   writers: z.array(z.object({ id: z.string(), title: z.string(), model: z.string(), current: z.boolean() })),
   commands: z.array(commandSchema),

@@ -5,7 +5,7 @@ import type { Snapshot } from "./forge/forge.ts";
 import { fixName, STOP } from "./forge/texts.ts";
 import { eventsOf, lastReport, stagesOf } from "./history.ts";
 import { progressOf, type Rework } from "./journal.ts";
-import type { FlowSettings, Label, Session, Task, Time } from "./model.ts";
+import { QUOTA_RESUME_BUFFER, type FlowSettings, type Label, type Session, type Task, type Time } from "./model.ts";
 import { currentClaim, currentPr, dependencyState, releaseRequestedAt, waitingFor } from "./ownership.ts";
 import type { Observed } from "./sessions/sessions.ts";
 
@@ -30,6 +30,7 @@ export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: 
   const target = lastWriter(sessions);
   const report = place.column === "attention" && mine ? lastReport(observed.local) : undefined;
   const writers = sessions.filter((s) => s.role === "writer");
+  const quota = mine && !project.dryRun && place.column === "working" && !ctx.taskPaused && sessions.some((s) => s.state === "quota" && s.turns.length > 0);
   return {
     repo: project.repo,
     ref: task.ref,
@@ -47,6 +48,7 @@ export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: 
     ...(owned && { machine: { name: claim.name ?? claim.machine.slice(0, 8), mine } }),
     ...(mine && observed.view && { workspaceId: observed.view.workspaceId }),
     ...(ctx.taskPaused && place.column === "working" && { paused: true }),
+    ...(quota && { quota: true }),
     writers: mine && !project.dryRun && project.settings.rework.enabled && writers.length > 1
       ? writers.map((s) => ({ id: s.id, ...info(s), current: s === target }))
       : [],
@@ -109,7 +111,18 @@ function hintsOf(task: Task, sessions: Session[], { now, paused, taskPaused }: {
   const p = progressOf(task);
   const stage = stageOf(task, p);
   const hints: string[] = [];
-  if (issue?.labels["auto:quota"] !== undefined || pr?.labels["auto:quota"] !== undefined) hints.push("模型额度用完，等会话继续");
+  if (issue?.labels["auto:quota"] !== undefined || pr?.labels["auto:quota"] !== undefined) {
+    const resumeAt = sessions
+      .filter((s) => s.state === "quota" && s.turns.length > 0 && s.quotaUntil !== undefined)
+      .map((s) => s.quotaUntil! + QUOTA_RESUME_BUFFER)
+      .sort((a, b) => a - b)[0];
+    if (resumeAt !== undefined) {
+      const hhmm = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(resumeAt);
+      hints.push(`模型额度用完，预计 ${hhmm} 自动续跑`);
+    } else {
+      hints.push("模型额度用完，等会话继续");
+    }
+  }
   if (releaseRequestedAt(task) !== undefined) hints.push("等别的机器接手");
   if (sessions.some((s) => s.humanAt !== undefined && now - s.humanAt < HUMAN_QUIET)) hints.push("有人在会话里操作");
   if ((paused || taskPaused) && stage !== "done") hints.push("已暂停");

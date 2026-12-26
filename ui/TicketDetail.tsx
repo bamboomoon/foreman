@@ -23,11 +23,12 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
   const [asking, setAsking] = useState<Command>();
   const { busy, run } = useAction();
   if (!card) return <main className="page"><div className="drag" /><Center flex={1}><Text size="sm" c="dimmed">选择一张单子</Text></Center></main>;
-  const { repo, ref, column, stages, events, pr, machine, hints, plan, writers, paused } = card;
+  const { repo, ref, column, stages, events, pr, machine, hints, plan, writers, paused, quota } = card;
   const at = stages.findIndex((s) => s.state !== "done");
   const send = (command: Command) => run(async () => { await api.command(repo, ref, command); await reload(); }, "已经执行");
   const canPause = column === "working" && machine?.mine === true && plan === undefined;
   const togglePause = () => run(async () => { await api.setTaskPaused(repo, ref, !paused); await reload(); }, paused ? "单子已恢复" : "单子已暂停");
+  const resumeQuota = () => run(async () => { await api.resumeQuota(repo, ref); await reload(); }, "已发送继续，会话续跑中");
   // 待处理时，“继续”在答复框里
   const menu = card.commands.filter((c) => c !== "continue" || column === "done");
   const session = (events.find((e) => e.kind === "running") ?? events.find((e) => e.session))?.session;
@@ -50,18 +51,25 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
           </div>
           <Row gap={6} wrap="nowrap" style={{ flex: "none" }}>
             {canPause ? (
-              <Tooltip label={paused ? "恢复这张单，继续往下推进" : "暂停这张单，停掉它正在跑的会话"}>
-                <Button
-                  variant={paused ? "light" : "default"}
-                  color={paused ? "indigo" : undefined}
-                  size="xs"
-                  loading={busy}
-                  leftSection={paused ? <IconPlayerPlay size={14} /> : <IconPlayerPause size={14} />}
-                  onClick={() => void togglePause()}
-                >
-                  {paused ? "恢复" : "暂停"}
-                </Button>
-              </Tooltip>
+              paused ? (
+                <Tooltip label="恢复这张单，继续往下推进">
+                  <Button variant="light" color="indigo" size="xs" loading={busy} leftSection={<IconPlayerPlay size={14} />} onClick={() => void togglePause()}>
+                    恢复
+                  </Button>
+                </Tooltip>
+              ) : quota ? (
+                <Tooltip label="向限额停住的会话发送“继续”">
+                  <Button variant="light" color="indigo" size="xs" loading={busy} leftSection={<IconPlayerPlay size={14} />} onClick={() => void resumeQuota()}>
+                    续跑
+                  </Button>
+                </Tooltip>
+              ) : (
+                <Tooltip label="暂停这张单，停掉它正在跑的会话">
+                  <Button variant="default" size="xs" loading={busy} leftSection={<IconPlayerPause size={14} />} onClick={() => void togglePause()}>
+                    暂停
+                  </Button>
+                </Tooltip>
+              )
             ) : null}
             {session ? (
               <Tooltip label={`在 ${tool} 中打开会话`}>
@@ -117,7 +125,7 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
                     description={s.note || undefined}
                     allowStepSelect={false}
                     {...(s.state === "stopped" && { color: "yellow", icon: <IconAlertTriangle size={14} /> })}
-                    {...(s.state === "now" && i < 3 && (paused ? { color: "yellow", icon: <IconPlayerPause size={14} /> } : { color: "indigo", loading: true }))}
+                    {...(s.state === "now" && i < 3 && (paused ? { color: "yellow", icon: <IconPlayerPause size={14} /> } : quota ? { color: "yellow", icon: <IconAlertTriangle size={14} /> } : { color: "indigo", loading: true }))}
                   />
                 ))}
               </Stepper>

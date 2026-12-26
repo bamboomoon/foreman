@@ -40,6 +40,7 @@ export interface Api {
   models(): Promise<Provider[]>;
   command(repo: string, ref: string, command: Command): Promise<void>;
   setTaskPaused(repo: string, ref: string, paused: boolean): Promise<void>;
+  resumeQuota(repo: string, ref: string): Promise<void>;
   answer(repo: string, ref: string, text: string): Promise<void>;
   choose(repo: string, ref: string, session: string): Promise<void>;
   runJob(repo: string, id: string): Promise<void>;
@@ -56,6 +57,6 @@ export interface Api {
 /** 界面能调用的，主进程只认这些名字 */
 export const API: (keyof Api)[] = [
   "state", "refresh", "saveSettings", "addProject", "setMode", "createIssue", "useIssue", "readTeam", "saveTeam", "models",
-  "command", "setTaskPaused", "answer", "choose", "runJob", "openSession", "openWorkspace", "openExternal", "pickFolder", "loginItem", "setLoginItem",
+  "command", "setTaskPaused", "resumeQuota", "answer", "choose", "runJob", "openSession", "openWorkspace", "openExternal", "pickFolder", "loginItem", "setLoginItem",
 ];
 export type Reply = { ok: true; value: unknown } | { ok: false; error: string };

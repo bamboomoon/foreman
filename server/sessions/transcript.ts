@@ -33,9 +33,9 @@ export function readTranscript(t: Transcript): Pick<Session, "turns" | "humanAt"
     if (e.type === "message") {
       if (e.id === undefined) continue;
       const key = t.keyOf(e.id);
-      // 不是程序发的，还是同一件活。额度用完后的那条只是让它继续（多半是 Usage Auto Resume 发的），不算人在操作
+      // 不是程序发的，还是同一件活。额度用完后的那条只是让它继续，不算人在操作
       if (key !== undefined) turns.push({ key, replies: [] });
-      else if (noticeAt(t.entries[i - 1]) === undefined) humanAt = e.at;
+      else if (!e.id.startsWith("resume:") && noticeAt(t.entries[i - 1]) === undefined) humanAt = e.at;
     }
     turns.at(-1)?.replies.push(e);
   }

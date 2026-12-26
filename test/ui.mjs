@@ -1,6 +1,7 @@
 /** 在真窗口里点一遍界面：npm run test:ui [截图目录]。会弹出窗口，约 20 秒 */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import pkg from "../package.json" with { type: "json" };
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,7 +80,10 @@ try {
     if (shots) writeFileSync(join(shots, `${name}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
   };
 
-  await step("待处理的单子写明要决定什么", () => see("先减：贵 3 元"));
+  await step("待处理的单子写明要决定什么", async () => {
+    await see(`v${pkg.version}`);
+    await see("先减：贵 3 元");
+  });
   await step("答复并继续", async () => {
     await fill("你的答复", "先减后折");
     await click("答复并继续");
@@ -97,6 +101,14 @@ try {
     await click("恢复");
     await see("审核 1/2");
     assert.deepEqual(calls("setTaskPaused"), [["o/web", "issue:2", true], ["o/web", "issue:2", false]]);
+  });
+  await step("限额续跑", async () => {
+    await click("导出报表");
+    await see("预计 15:02 自动续跑");
+    await click("续跑");
+    await see("已发送继续，会话续跑中");
+    assert.deepEqual(calls("resumeQuota"), [["o/web", "issue:5"]]);
+    await click("登录提示");
   });
   await step("操作先确认，失败时写原因", async () => {
     await click("更多操作");
