@@ -17,7 +17,7 @@ export function flowSettings({ dev, reviewers, rework, requireCi, fixConflicts, 
     requireCi,
     fixConflicts,
     fixAttempts,
-    reviewers: reviewers.map((r) => ({ id: r.id, ...agentOf(r) })),
+    reviewers: reviewers.map((r) => ({ id: r.id, ...agentOf(r), ...(r.fallback && { fallback: agentOf(r.fallback) }) })),
     reviewInParallel,
     rework: {
       enabled: rework.enabled,

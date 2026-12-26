@@ -233,7 +233,7 @@ describe("调度循环", () => {
     w.queued(2);
     await assert.rejects(e.setTaskPaused("o/r", "issue:2", true), /不能暂停/);
   });
-  it("限额到点自动续跑，以及详情页手动续跑", async () => {
+  it("限额到点自动续跑，以及单个进度会话手动续跑", async () => {
     const w = new World();
     const task = w.queued(1);
     task.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
@@ -241,7 +241,10 @@ describe("调度循环", () => {
     const now = Date.now();
     w.locals.set("issue:1", {
       workspace: { clean: true, base: "ready" },
-      sessions: [{ id: "s1", role: "writer", state: "quota", quotaUntil: now + 60 * 60_000, startedAt: now, lastActivityAt: now, turns: [{ key: "issue:1/1/dev/0/0" }] }],
+      sessions: [
+        { id: "s1", role: "writer", state: "quota", quotaUntil: now + 60 * 60_000, startedAt: now, lastActivityAt: now, turns: [{ key: "issue:1/1/dev/0/0" }] },
+        { id: "s2", role: "review", reviewer: "a", head: "h1", state: "quota", quotaUntil: now + 60 * 60_000, startedAt: now, lastActivityAt: now, turns: [{ key: "issue:1/1/review/0/h1/first/a/0" }] },
+      ],
     });
     const project = w.project();
     project.sessions.resume = async (id) => {
@@ -251,16 +254,19 @@ describe("调度循环", () => {
       delete s.quotaUntil;
     };
     const e = engine([project]);
-    // 未到点时不自动续跑，但面板标记 quota 且可手动续跑
+    // 未到点时不自动续跑，但对应进度事件标记 quotaResume
     await e.tick();
     assert.deepEqual(w.calls, []);
-    assert.equal(e.board().cards[0]!.quota, true);
+    assert.equal(e.board().cards[0]!.events.find((ev) => ev.session === "s1")?.quotaResume, true);
+    assert.equal(e.board().cards[0]!.events.find((ev) => ev.session === "s2")?.quotaResume, true);
 
-    await e.resumeQuota("o/r", "issue:1");
+    // 只续跑 s1，不影响 s2
+    await e.resumeQuota("o/r", "issue:1", "s1");
     assert.deepEqual(w.calls, ["resume s1"]);
-    assert.equal(e.board().cards[0]!.quota, undefined);
+    assert.equal(e.board().cards[0]!.events.find((ev) => ev.session === "s1")?.quotaResume, undefined);
+    assert.equal(e.board().cards[0]!.events.find((ev) => ev.session === "s2")?.quotaResume, true);
     // 已不在 quota 状态时，再次手动续跑报错
-    await assert.rejects(e.resumeQuota("o/r", "issue:1"), /没有因额度用完而停住的会话/);
+    await assert.rejects(e.resumeQuota("o/r", "issue:1", "s1"), /没有因额度用完而停住/);
 
     // 到点后由 tick 自动触发 resume
     w.calls = [];

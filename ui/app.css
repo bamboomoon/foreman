@@ -66,12 +66,12 @@ body {
 /* 主三栏布局 */
 .shell {
   display: grid;
-  grid-template-columns: 212px 320px minmax(0, 1fr);
+  grid-template-columns: 204px 296px minmax(0, 1fr);
   height: 100%;
   background: var(--canvas);
 }
 .shell[data-wide] {
-  grid-template-columns: 212px minmax(0, 1fr);
+  grid-template-columns: 204px minmax(0, 1fr);
 }
 
 /* 左侧边栏 */
@@ -270,7 +270,7 @@ body {
 
 /* 项目设置左侧垂直 Tab */
 .flow-tabs-list {
-  width: 196px;
+  width: 184px;
   background: var(--list);
   border-right: 1px solid var(--line);
   padding: 12px 10px;

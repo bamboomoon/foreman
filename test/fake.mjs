@@ -13,7 +13,7 @@ const claim = { kind: "claim", title: "开始处理", text: "由 一号机 处�
 let cards = [
   { ...base, ref: "issue:1", number: 1, title: "优惠券叠加", column: "attention", step: "有问题要你决定", todo: "评论说明怎么定", report, stages: stages(["stopped", "停下了"], ["todo"], ["todo"], ["todo"]), events: [{ kind: "ask", title: "开发", text: "有问题要你决定", at: ago(3), report, session: "s1" }, claim], commands: ["continue", "release", "close"] },
   { ...base, ref: "issue:2", number: 2, title: "登录提示", column: "working", step: "审核 1/2", pr: { number: 12, url: "https://github.com/o/web/pull/12" }, models: ["opus"], hints: ["有人在会话里操作"], stages: stages(["done"], ["done"], ["now", "1/2"], ["todo"]), events: [{ kind: "running", title: "a 审核中", text: "opus", at: ago(1), session: "s2" }, claim], commands: ["release", "stop"], writers: [{ id: "w1", title: "开发", model: "sonnet", current: true }, { id: "w2", title: "返工", model: "opus", current: false }] },
-  { ...base, ref: "issue:5", number: 5, title: "导出报表", column: "working", step: "开发", quota: true, hints: ["模型额度用完，预计 15:02 自动续跑"], stages: stages(["now", "开发中"], ["todo"], ["todo"], ["todo"]), events: [claim], commands: ["release", "close"] },
+  { ...base, ref: "issue:5", number: 5, title: "导出报表", column: "working", step: "开发", quota: true, hints: ["模型额度用完，预计 15:02 自动续跑"], stages: stages(["now", "开发中"], ["todo"], ["todo"], ["todo"]), events: [{ kind: "ask", title: "开发（额度用完）", text: "模型额度用完，预计 15:02 自动续跑 · opus", at: ago(2), session: "s5", quotaResume: true }, claim], commands: ["release", "close"] },
   { ...base, ref: "issue:3", number: 3, title: "按销量排序", column: "queued", step: "等 #2 做完", stages: stages(["todo"], ["todo"], ["todo"], ["todo"]), commands: ["unqueue"] },
   { ...base, ref: "issue:4", number: 4, title: "占位图", column: "done", step: "等合并", until: ago(5), pr: { number: 14, url: "https://github.com/o/web/pull/14" }, hints: ["先合并 #2 的 PR"], stages: stages(["done"], ["done"], ["done"], ["now", "等你合并"]), events: [claim], commands: ["continue"] },
 ];
@@ -52,8 +52,13 @@ const writes = {
   setTaskPaused: (_repo, ref, paused) => {
     cards = cards.map((c) => (c.ref === ref ? { ...c, paused: paused || undefined, hints: paused ? [...c.hints.filter((h) => h !== "已暂停"), "已暂停"] : c.hints.filter((h) => h !== "已暂停") } : c));
   },
-  resumeQuota: (_repo, ref) => {
-    cards = cards.map((c) => (c.ref === ref ? { ...c, quota: undefined, hints: c.hints.filter((h) => !h.startsWith("模型额度用完")) } : c));
+  resumeQuota: (_repo, ref, session) => {
+    cards = cards.map((c) => {
+      if (c.ref !== ref) return c;
+      const events = c.events.map((e) => (e.session === session ? { ...e, kind: "running", title: "开发中", text: "opus", quotaResume: undefined } : e));
+      const stillQuota = events.some((e) => e.quotaResume);
+      return { ...c, quota: stillQuota || undefined, events, hints: stillQuota ? c.hints : c.hints.filter((h) => !h.startsWith("模型额度用完")) };
+    });
   },
   command: () => { throw new Error("这张单刚刚变了"); },
 };
@@ -69,6 +74,6 @@ ipcMain.handle("api", (_event, name, args) => {
   }
 });
 void app.whenReady().then(() => {
-  window = new BrowserWindow({ width: 1280, height: 820, titleBarStyle: "hiddenInset", webPreferences: { contextIsolation: true, sandbox: true, preload: `${APP}/electron/preload.cjs` } });
+  window = new BrowserWindow({ width: 1120, height: 780, titleBarStyle: "hiddenInset", webPreferences: { contextIsolation: true, sandbox: true, preload: `${APP}/electron/preload.cjs` } });
   void window.loadFile(`${APP}/dist/index.html`);
 });

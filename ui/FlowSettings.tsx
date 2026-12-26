@@ -1,6 +1,6 @@
 /** 一个项目：全队共用的开发流程，和它在这台电脑上怎么跑 */
 import { ActionIcon, Alert, Badge, Button, Center, Group as Row, Loader, ScrollArea, Select, Stack, Switch, Table, Tabs, Text, TextInput, Title, Tooltip } from "@mantine/core";
-import { IconAlertTriangle, IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconAlertTriangle, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import type { DesktopState, TeamState } from "../shared/desktop.ts";
 import { agentText } from "../shared/format.ts";
@@ -26,6 +26,10 @@ function withPrompt<T extends { prompt?: string | undefined }>(from: T, prompt: 
   const { prompt: _p, ...rest } = from;
   return { ...rest, ...(prompt !== undefined && { prompt }) } as T;
 }
+function withFallback<T extends { fallback?: AgentChoice | undefined }>(from: T, fallback: AgentChoice | undefined): T {
+  const { fallback: _f, ...rest } = from;
+  return { ...rest, ...(fallback !== undefined && { fallback }) } as T;
+}
 
 export function FlowSettings(props: Props) {
   const { project } = props;
@@ -40,7 +44,7 @@ export function FlowSettings(props: Props) {
       </header>
       {error === undefined ? <Center flex={1}><Loader size="sm" /></Center> : (
         <ScrollArea flex={1}>
-          <Stack gap={16} p="20px 28px 36px" maw={800}>
+          <Stack gap={16} p="24px 28px 40px" maw={740} mx="auto" w="100%">
             <Alert color="red" radius="md" icon={<IconAlertTriangle size={17} />} title="读不出团队设置">
               <Text size="sm" className="text">{error}</Text>
               <Button mt={10} size="xs" variant="default" onClick={team.reload}>重新读</Button>
@@ -148,7 +152,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
           </Tabs.List>
 
           <ScrollArea flex={1} scrollbarSize={7}>
-            <div style={{ maxWidth: 780, padding: "20px 28px 36px" }}>
+            <div style={{ maxWidth: 740, width: "100%", margin: "0 auto", padding: "24px 28px 40px" }}>
               <Tabs.Panel value="开发">
                 <Stack gap={16}>
                   <Panel title="模型与指令">
@@ -203,6 +207,22 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                         <TextInput aria-label={`审核者 ${i + 1} 的名字`} size="sm" w={200} value={r.id} onChange={(e) => setReviewer(i, { ...r, id: e.currentTarget.value })} />
                       </Setting>
                       <Setting label="模型" error={errors.get(`reviewers.${i}.model`)}><AgentPicker name={`审核者 ${i + 1}`} value={agentOf(r)} onChange={(a) => setReviewer(i, withAgent(r, a))} /></Setting>
+                      <Setting label="备用模型" hint="主模型额度用完或重试后仍无法正常执行时自动切换" error={errors.get(`reviewers.${i}.fallback.model`)}>
+                        {r.fallback ? (
+                          <Row gap={6} wrap="nowrap">
+                            <AgentPicker name={`审核者 ${i + 1} 备用`} value={agentOf(r.fallback)} onChange={(a) => setReviewer(i, withFallback(r, a))} />
+                            <Tooltip label="移除备用模型">
+                              <ActionIcon variant="subtle" color="gray" size={30} aria-label={`移除审核者 ${i + 1} 的备用模型`} onClick={() => setReviewer(i, withFallback(r, undefined))}>
+                                <IconX size={14} />
+                              </ActionIcon>
+                            </Tooltip>
+                          </Row>
+                        ) : (
+                          <Button variant="default" size="xs" leftSection={<IconPlus size={13} />} onClick={() => setReviewer(i, withFallback(r, agentOf(dev)))}>
+                            设置备用模型
+                          </Button>
+                        )}
+                      </Setting>
                       <Setting label="超时" error={errors.get(`reviewers.${i}.timeoutMinutes`)}><Count label={`审核者 ${i + 1} 的超时`} unit="分钟" value={r.timeoutMinutes} onChange={(timeoutMinutes) => setReviewer(i, { ...r, timeoutMinutes })} /></Setting>
                       <Prompt step="review" value={r.prompt} error={errors.get(`reviewers.${i}.prompt`)} onChange={(prompt) => setReviewer(i, withPrompt(r, prompt))} />
                     </Panel>

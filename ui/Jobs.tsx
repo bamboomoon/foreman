@@ -21,7 +21,7 @@ export function Jobs({ jobs, reload, openProject }: { jobs: JobCard[]; reload():
         </Row>
       </header>
       <ScrollArea flex={1} scrollbarSize={7}>
-        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing={14} p="20px 28px 36px" maw={920}>
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing={14} p="24px 28px 40px" maw={880} mx="auto" w="100%">
           {jobs.map((job) => <Job key={`${job.repo}/${job.id}`} job={job} reload={reload} openProject={openProject} />)}
         </SimpleGrid>
       </ScrollArea>

@@ -27,10 +27,10 @@ export function AgentPicker({ name, value, onChange }: { name: string; value: Ag
     onChange({ ...rest, ...(picked && { [key]: picked }) });
   };
   return (
-    <Row gap={8} wrap="nowrap">
-      <Select aria-label={`${name}的模型`} size="sm" w={220} data={data} value={value.model} allowDeselect={false} searchable error={providers !== undefined && !known} nothingFoundMessage="没有找到" onChange={(v) => { if (v) pick(v); }} />
-      {levels.length ? <Select aria-label={`${name}的思考档位`} size="sm" w={100} data={levels} value={value.thinking ?? null} placeholder="默认档位" clearable onChange={(v) => change("thinking", v)} /> : null}
-      {modes.length ? <Select aria-label={`${name}的权限模式`} size="sm" w={124} data={modes} value={value.mode ?? null} placeholder="默认模式" clearable onChange={(v) => change("mode", v)} /> : null}
+    <Row gap={6} wrap="nowrap">
+      <Select aria-label={`${name}的模型`} size="sm" w={204} data={data} value={value.model} allowDeselect={false} searchable error={providers !== undefined && !known} nothingFoundMessage="没有找到" onChange={(v) => { if (v) pick(v); }} />
+      {levels.length ? <Select aria-label={`${name}的思考档位`} size="sm" w={96} data={levels} value={value.thinking ?? null} placeholder="默认档位" clearable onChange={(v) => change("thinking", v)} /> : null}
+      {modes.length ? <Select aria-label={`${name}的权限模式`} size="sm" w={114} data={modes} value={value.mode ?? null} placeholder="默认模式" clearable onChange={(v) => change("mode", v)} /> : null}
     </Row>
   );
 }

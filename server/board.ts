@@ -41,7 +41,7 @@ export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: 
     ...place,
     ...(report !== undefined && { report }),
     stages: stagesOf(task, project.settings),
-    events: eventsOf(task, sessions, observed.view?.sessions ?? {}),
+    events: eventsOf(task, sessions, observed.view?.sessions ?? {}, { canResumeQuota: quota }),
     hints: hintsOf(task, sessions, ctx),
     ...(intent && { plan: intent }),
     models: mine ? [...new Set(sessions.filter((s) => s.state === "running").map((s) => info(s).model).filter(Boolean))] : [],

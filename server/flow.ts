@@ -188,9 +188,17 @@ class Decision {
       if (this.sessions.some((s) => s.state === "running" || s.state === "quota")) return stops;
       return [append({ type: "stop", reason: "dependency_void", voided })];
     }
-    // 额度用完的会话：打标签并等恢复时间 + 缓冲到达后自动发“继续”；不是程序派的活不用等
+    // 额度用完的会话：如果属于配置了可用备用模型的审核者，先停掉主会话以便立即切到备用模型；否则打标签并等恢复时间 + 缓冲到达后自动发“继续”
     const quota = this.sessions.filter((s) => s.state === "quota" && s.turns.length > 0);
     if (quota.length) {
+      const switchable = this.stage === "checking" && this.pr
+        ? quota.filter((s) => this.canFallbackQuota(s, this.pr!))
+        : [];
+      if (switchable.length) {
+        return switchable
+          .filter((s) => s.stopRequestedAt === undefined || this.ctx.now - s.stopRequestedAt > STOP_GRACE)
+          .map((s): Action => ({ type: "stop", session: s.id }));
+      }
       this.quotaHeld = true;
       return quota
         .filter((s) => s.quotaUntil !== undefined && this.ctx.now >= s.quotaUntil + QUOTA_RESUME_BUFFER)
@@ -304,12 +312,27 @@ class Decision {
     return `review/${this.p.epoch}/${pr.head}/${this.rechecking(pr) ? "recheck" : "first"}/${reviewer}`;
   }
 
+  /** 主审核会话撞到限额且备用模型可用时，允许停掉主会话改用备用模型 */
+  private canFallbackQuota(session: Session, pr: PullRequest): boolean {
+    if (session.role !== "review" || session.reviewer === undefined || session.head !== pr.head) return false;
+    const reviewer = this.ctx.settings.reviewers.find((r) => r.id === session.reviewer);
+    if (!reviewer?.fallback) return false;
+    if (reviewer.fallback.account === reviewer.account || (this.ctx.quota[reviewer.fallback.account] ?? 0) > this.ctx.now) return false;
+    const base = this.reviewKey(reviewer.id, pr);
+    const prefix = this.key(`${base}/`);
+    const fallbackPrefix = this.key(`${base}/fallback/`);
+    const lastKey = session.turns.at(-1)?.key;
+    if (!lastKey || !lastKey.startsWith(prefix) || lastKey.startsWith(fallbackPrefix)) return false;
+    return session.quotaUntil === undefined || this.ctx.now < session.quotaUntil + QUOTA_RESUME_BUFFER;
+  }
+
   /** 审核全部结束后才发布结论，这样能先确认没人动过工作树 */
   private collectReviews(pr: PullRequest): Action[] | undefined {
     const found: { session: Session; reviewer: string; pass: boolean }[] = [];
     for (const { id } of this.ctx.settings.reviewers) {
       if (this.verdictOf(id, pr) !== undefined) continue;
-      for (const { session, outcome } of this.attempts(this.reviewKey(id, pr))) {
+      const base = this.reviewKey(id, pr);
+      for (const { session, outcome } of [...this.attempts(base), ...this.attempts(`${base}/fallback`)]) {
         if (outcome.kind === "verdict" && outcome.head === pr.head) found.push({ session, reviewer: id, pass: outcome.pass });
       }
     }
@@ -327,19 +350,36 @@ class Decision {
   private review(missing: FlowSettings["reviewers"], pr: PullRequest): Action[] {
     if (this.local.workspace?.clean === false) return this.tidy(`tidy/${this.p.epoch}/${pr.head}`);
     const actions: Action[] = [];
-    for (const { id, ...agent } of this.ctx.settings.reviewInParallel ? missing : missing.slice(0, 1)) {
+    for (const { id, fallback, ...agent } of this.ctx.settings.reviewInParallel ? missing : missing.slice(0, 1)) {
       const base = this.reviewKey(id, pr);
-      const tried = this.attempts(base);
+      const fallbackBase = `${base}/fallback`;
+      const primaryTried = this.attempts(base);
+      const fallbackTried = this.attempts(fallbackBase);
+      const primaryLast = primaryTried.at(-1);
+      const primaryAsk = primaryLast && this.key(`${base}/${primaryTried.length - 1}/ask`);
+      const primaryNeedsAsk = primaryLast?.outcome.kind === "malformed" && primaryAsk !== undefined && !primaryLast.session.turns.some((t) => t.key === primaryAsk);
+      const primaryFailures = primaryTried.filter((a) => a.outcome.kind !== "paused").length;
+      const primaryInQuota = (this.ctx.quota[agent.account] ?? 0) > this.ctx.now;
+      const fallbackInQuota = fallback !== undefined && (this.ctx.quota[fallback.account] ?? 0) > this.ctx.now;
+      const useFallback =
+        fallback !== undefined &&
+        (fallbackTried.length > 0 ||
+          (primaryInQuota && !fallbackInQuota) ||
+          (!primaryNeedsAsk && primaryFailures > this.ctx.settings.retries));
+
+      const activeBase = useFallback ? fallbackBase : base;
+      const activeAgent = useFallback ? fallback! : agent;
+      const tried = useFallback ? fallbackTried : primaryTried;
       const last = tried.at(-1);
       const failures = tried.filter((a) => a.outcome.kind !== "paused").length;
-      const ask = last && this.key(`${base}/${tried.length - 1}/ask`);
+      const ask = last && this.key(`${activeBase}/${tried.length - 1}/ask`);
       if (last?.outcome.kind === "malformed" && ask && !last.session.turns.some((t) => t.key === ask)) {
         actions.push({ type: "send", session: last.session.id, key: ask, prompt: "verdict" });
       } else if (failures > this.ctx.settings.retries) {
         return [append({ type: "stop", reason: "no_verdict" })];
       } else {
         const prompt = this.rechecking(pr) ? "recheck" : "review";
-        actions.push(...this.start(`${base}/${tried.length}`, prompt, "review", agent, { reviewer: id, head: pr.head }));
+        actions.push(...this.start(`${activeBase}/${tried.length}`, prompt, "review", activeAgent, { reviewer: id, head: pr.head }));
       }
     }
     return actions;

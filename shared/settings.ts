@@ -57,7 +57,12 @@ export const teamSchema = z.object({
   fixAttempts: z.number("要填数字").int("要填整数").positive("要大于 0").default(5),
   /** 空的就是不审核 */
   reviewers: z
-    .array(agent.extend({ id: z.string().regex(/^[\w.-]+$/, "只能用字母、数字、点、横线和下划线"), prompt, timeoutMinutes: minutes(60) }))
+    .array(agent.extend({
+      id: z.string().regex(/^[\w.-]+$/, "只能用字母、数字、点、横线和下划线"),
+      fallback: agent.optional(),
+      prompt,
+      timeoutMinutes: minutes(60),
+    }))
     .refine((all) => new Set(all.map((r) => r.id)).size === all.length, "审核者的名字不能重复")
     .default([{ id: "carbon", ...agy("gemini-4-carbon", "high"), timeoutMinutes: 60 }]),
   reviewInParallel: z.boolean().default(true),

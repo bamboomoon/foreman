@@ -28,7 +28,7 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
   const send = (command: Command) => run(async () => { await api.command(repo, ref, command); await reload(); }, "已经执行");
   const canPause = column === "working" && machine?.mine === true && plan === undefined;
   const togglePause = () => run(async () => { await api.setTaskPaused(repo, ref, !paused); await reload(); }, paused ? "单子已恢复" : "单子已暂停");
-  const resumeQuota = () => run(async () => { await api.resumeQuota(repo, ref); await reload(); }, "已发送继续，会话续跑中");
+  const resumeQuota = (id: string) => run(async () => { await api.resumeQuota(repo, ref, id); await reload(); }, "已发送继续，会话续跑中");
   // 待处理时，“继续”在答复框里
   const menu = card.commands.filter((c) => c !== "continue" || column === "done");
   const session = (events.find((e) => e.kind === "running") ?? events.find((e) => e.session))?.session;
@@ -55,12 +55,6 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
                 <Tooltip label="恢复这张单，继续往下推进">
                   <Button variant="light" color="indigo" size="xs" loading={busy} leftSection={<IconPlayerPlay size={14} />} onClick={() => void togglePause()}>
                     恢复
-                  </Button>
-                </Tooltip>
-              ) : quota ? (
-                <Tooltip label="向限额停住的会话发送“继续”">
-                  <Button variant="light" color="indigo" size="xs" loading={busy} leftSection={<IconPlayerPlay size={14} />} onClick={() => void resumeQuota()}>
-                    续跑
                   </Button>
                 </Tooltip>
               ) : (
@@ -100,7 +94,7 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
       </header>
 
       <ScrollArea flex={1} scrollbarSize={7}>
-        <Stack gap={16} p="20px 28px 32px" maw={860}>
+        <Stack gap={16} p="20px 28px 32px" maw={820} mx="auto" w="100%">
           {plan ? (
             <Alert color="blue" radius="md" icon={<IconInfoCircle size={17} />} title="只读试跑">
               {`启用后会：${plan}`}
@@ -181,7 +175,7 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
                   const { icon: Icon, color } = LOOK[e.kind];
                   return (
                     <Timeline.Item key={`${events.length - i}`} color={color} bullet={<Icon size={12} />} title={<EventTitle event={e} />}>
-                      <EventBody event={e} tool={tool} />
+                      <EventBody event={e} tool={tool} busy={busy} onResume={e.quotaResume && e.session ? () => void resumeQuota(e.session!) : undefined} />
                     </Timeline.Item>
                   );
                 })}
@@ -257,13 +251,20 @@ const EventTitle = ({ event: { title, at } }: { event: TicketEvent }) => (
   </Row>
 );
 
-function EventBody({ event: { text, report, session }, tool }: { event: TicketEvent; tool: string }) {
+function EventBody({ event: { text, report, session, quotaResume }, tool, busy, onResume }: { event: TicketEvent; tool: string; busy: boolean; onResume?: (() => void) | undefined }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <Text size="xs" c="dimmed" className="text" mt={2}>{text}</Text>
-      {report || session ? (
-        <Row gap={12} mt={4}>
+      {report || session || (quotaResume && onResume) ? (
+        <Row gap={12} mt={6} align="center">
+          {quotaResume && onResume ? (
+            <Tooltip label="不等冷却缓冲，立即向这个会话发送“继续”">
+              <Button variant="light" color="indigo" size="xs" loading={busy} leftSection={<IconPlayerPlay size={13} />} onClick={onResume}>
+                续跑
+              </Button>
+            </Tooltip>
+          ) : null}
           {report ? (
             <UnstyledButton aria-expanded={open} onClick={() => setOpen(!open)}>
               <Row gap={2}><IconChevronRight size={13} style={{ transform: open ? "rotate(90deg)" : undefined, transition: "transform 140ms ease" }} /><Text size="xs" c="dimmed">{open ? "收起" : "完整回复"}</Text></Row>

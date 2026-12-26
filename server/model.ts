@@ -191,7 +191,7 @@ export interface FlowSettings {
   dev: Agent;
   requireCi: boolean;
   fixConflicts: boolean;
-  reviewers: (Agent & { id: string })[];
+  reviewers: (Agent & { id: string; fallback?: Agent })[];
   reviewInParallel: boolean;
   /** enabled 管全部四种修改；rows 只管审核不过 */
   rework: { enabled: boolean; rows: ReworkRow[] };

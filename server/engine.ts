@@ -187,8 +187,8 @@ export class Engine {
     this.savePaused(keyOf(item), claim.round);
   }
 
-  /** 手动向因额度用完而停住的会话发送“继续”（仅限本机归属） */
-  async resumeQuota(repo: string, ref: Ref): Promise<void> {
+  /** 手动向因额度用完而停住的单个会话发送“继续”（仅限本机归属） */
+  async resumeQuota(repo: string, ref: Ref, session: string): Promise<void> {
     const project = this.projectOf(repo);
     const item = await this.read(project, ref);
     if (!item) throw new Error("读取不到这张单，稍后再试");
@@ -196,11 +196,11 @@ export class Engine {
     const claim = currentClaim(item.snapshot.task);
     const stage = stageOf(item.snapshot.task);
     const working = stage === "developing" || stage === "checking" || stage === "fixing";
-    const targets = item.observed.local.sessions.filter((s) => s.state === "quota" && s.turns.length > 0);
-    if (!claim || claim.machine !== this.setup!.machine.id || !working || this.isTaskPaused(item) || !targets.length) {
-      throw new Error("这张单现在没有因额度用完而停住的会话，看一下最新状态再操作");
+    const target = item.observed.local.sessions.find((s) => s.id === session && s.state === "quota" && s.turns.length > 0);
+    if (!claim || claim.machine !== this.setup!.machine.id || !working || this.isTaskPaused(item) || !target) {
+      throw new Error("这个会话现在没有因额度用完而停住，看一下最新状态再操作");
     }
-    for (const s of targets) await project.sessions.resume(s.id);
+    await project.sessions.resume(target.id);
     await this.look(project, ref);
   }
 

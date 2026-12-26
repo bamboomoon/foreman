@@ -237,7 +237,12 @@ export class Desktop implements Handlers {
 
   private async missingModels(team: Team): Promise<string[]> {
     const providers = await this.models();
-    const used = [team.dev, ...team.reviewers, ...(team.rework.enabled ? team.rework.rows.flatMap((r) => (r.session === "new" ? [r.agent] : [])) : [])];
+    const used = [
+      team.dev,
+      ...team.reviewers,
+      ...team.reviewers.flatMap((r) => (r.fallback ? [r.fallback] : [])),
+      ...(team.rework.enabled ? team.rework.rows.flatMap((r) => (r.session === "new" ? [r.agent] : [])) : []),
+    ];
     const known = new Set(providers.flatMap((p) => p.models.map((m) => `${p.value}/${m.value}`)));
     return [...new Set(used.map((a) => a.model))].filter((m) => !known.has(m)).map((m) => `本机没有模型 ${m}，先在开发流程里换一个`);
   }
@@ -305,9 +310,9 @@ export class Desktop implements Handlers {
     void this.tick();
   };
 
-  resumeQuota: Api["resumeQuota"] = async (repo, ref) => {
-    await this.engine.resumeQuota(repo, ref);
-    this.log(`${repo} ${ref} 已发送继续，恢复限额会话`);
+  resumeQuota: Api["resumeQuota"] = async (repo, ref, session) => {
+    await this.engine.resumeQuota(repo, ref, session);
+    this.log(`${repo} ${ref} 已发送继续，恢复限额会话 ${session}`);
     this.o.changed?.();
     void this.tick();
   };

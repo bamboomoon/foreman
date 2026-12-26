@@ -63,8 +63,8 @@ export function Machine({ project, state, reload, locked = false }: { project: P
             </Setting>
             <Setting label="绑定已有 Issue" hint="填入其他机器使用的设置 Issue 编号，将同步其开发流程">
               <Row gap={8} wrap="nowrap">
-                <TextInput aria-label="设置 Issue 的编号" size="sm" w={96} placeholder="#编号" value={number} onChange={(e) => setNumber(e.currentTarget.value)} />
-                <Button size="xs" variant="default" disabled={busy || locked || !Number.isInteger(chosen) || chosen <= 0} onClick={() => act(() => api.useIssue(repo, chosen))}>使用</Button>
+                <TextInput aria-label="设置 Issue 的编号" size="sm" w={104} placeholder="#编号" value={number} onChange={(e) => setNumber(e.currentTarget.value)} />
+                <Button size="sm" variant="default" disabled={busy || locked || !Number.isInteger(chosen) || chosen <= 0} onClick={() => act(() => api.useIssue(repo, chosen))}>使用</Button>
               </Row>
             </Setting>
             {locked ? <Text size="xs" c="dimmed" pb={10}>有未保存的流程改动，请先保存或放弃后再切换。</Text> : null}

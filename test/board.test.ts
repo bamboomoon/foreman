@@ -16,14 +16,14 @@ const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
   number: 9, state: "open", draft: false, head: "h", headAt: 300, stacked: false, labels: { "auto:pr": 300 }, ci: "passed", mergeable: "clean", verdicts: [], feedback: [], ...over,
 });
 const adopted: JournalEntry = { type: "adopted" };
-const card = (t: Task, local: Local = { sessions: [] }, o: { machine?: string; dryRun?: boolean } = {}) =>
+const card = (t: Task, local: Local = { sessions: [] }, o: { machine?: string; dryRun?: boolean; taskPaused?: boolean } = {}) =>
   cardOf(
     {
       project: { repo: "o/r", settings: settings(), dryRun: o.dryRun ?? false },
       snapshot: { task: t, title: "标题", url: "issue", prUrl: "pr", branch: "b", upstream: [] },
       observed: { local, quota: {}, view: { workspaceId: "w", sessions: Object.fromEntries(local.sessions.map((s) => [s.id, { title: s.id, model: "a/m" }])) } },
     },
-    { machine: o.machine ?? "m", now: NOW, paused: false },
+    { machine: o.machine ?? "m", now: NOW, paused: false, ...(o.taskPaused !== undefined && { taskPaused: o.taskPaused }) },
   );
 const at = (t: Task, local?: Local) => { const c = card(t, local); return c && [c.column, c.step]; };
 const queued = (dependencies: Extract<Task["issue"], object>["dependencies"], hasOpenChildren = false) =>
@@ -82,7 +82,7 @@ describe("卡片上的机器和会话", () => {
     assert.equal(lastWriter([chosen, { ...b, lastActivityAt: 40 }])!.id, "b");
     assert.deepEqual(card(task(), { sessions: [chosen, b, session("r", { role: "review" })] })!.writers.map((w) => [w.id, w.current]), [["a", true], ["b", false]]);
   });
-  it("额度用完时标记 quota，并展示预计自动续跑时间", () => {
+  it("额度用完时标记 quota，并在对应进度会话上展示预计自动续跑时间与续跑标记", () => {
     const quotaUntil = NOW + 30 * 60_000;
     const expected = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(quotaUntil + QUOTA_RESUME_BUFFER);
     const t = task({ issue: { open: true, labels: { "auto:in-progress": 200, "auto:quota": 210 }, dependencies: [], hasOpenChildren: false } });
@@ -90,6 +90,13 @@ describe("卡片上的机器和会话", () => {
     const c = card(t, { sessions: [q] })!;
     assert.equal(c.quota, true);
     assert.deepEqual(c.hints, [`模型额度用完，预计 ${expected} 自动续跑`]);
+    const quotaEvent = c.events.find((e) => e.session === "s1");
+    assert.equal(quotaEvent?.quotaResume, true);
+    assert.equal(quotaEvent?.title, "开发（额度用完）");
+    assert.match(quotaEvent?.text ?? "", new RegExp(`预计 ${expected} 自动续跑`));
+    // 单子暂停时不显示续跑标记
+    const paused = card(t, { sessions: [q] }, { taskPaused: true })!;
+    assert.equal(paused.events.find((e) => e.session === "s1")?.quotaResume, undefined);
     // 别的机器的单子不给本机续跑标记，也不展示本机预计时间
     const other = card(t, { sessions: [] }, { machine: "别的" })!;
     assert.equal(other.quota, undefined);

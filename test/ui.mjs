@@ -102,12 +102,13 @@ try {
     await see("审核 1/2");
     assert.deepEqual(calls("setTaskPaused"), [["o/web", "issue:2", true], ["o/web", "issue:2", false]]);
   });
-  await step("限额续跑", async () => {
+  await step("限额续跑（单个进度会话上）", async () => {
     await click("导出报表");
     await see("预计 15:02 自动续跑");
+    await see("暂停");
     await click("续跑");
     await see("已发送继续，会话续跑中");
-    assert.deepEqual(calls("resumeQuota"), [["o/web", "issue:5"]]);
+    assert.deepEqual(calls("resumeQuota"), [["o/web", "issue:5", "s5"]]);
     await click("登录提示");
   });
   await step("操作先确认，失败时写原因", async () => {
@@ -134,10 +135,16 @@ try {
     await click("打开会话");
     assert.deepEqual([calls("runJob"), calls("openWorkspace")], [[["o/web", "qa"]], [["p1"]]]);
   });
-  await step("本机没有的模型标出来", async () => {
+  await step("本机没有的模型标出来，并可配置审核者备用模型", async () => {
     await click("web", "nav button");
     await click("审核", "[role=tab]");
     await until(`[...document.querySelectorAll("input")].some((i) => i.value === "gone/x（本机没有）")`, "没标出来");
+    await click("设置备用模型");
+    await click("审核者 1 备用的模型", "input");
+    await click("Sonnet", "[role=option]");
+    await click("保存");
+    await see("已保存");
+    assert.deepEqual(calls("saveTeam").at(-1)[2].reviewers[0].fallback, { model: "claude/sonnet" });
   });
   await step("改模型并保存", async () => {
     await click("开发", "[role=tab]");

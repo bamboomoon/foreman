@@ -40,7 +40,7 @@ export interface Api {
   models(): Promise<Provider[]>;
   command(repo: string, ref: string, command: Command): Promise<void>;
   setTaskPaused(repo: string, ref: string, paused: boolean): Promise<void>;
-  resumeQuota(repo: string, ref: string): Promise<void>;
+  resumeQuota(repo: string, ref: string, session: string): Promise<void>;
   answer(repo: string, ref: string, text: string): Promise<void>;
   choose(repo: string, ref: string, session: string): Promise<void>;
   runJob(repo: string, id: string): Promise<void>;

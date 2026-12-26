@@ -22,6 +22,8 @@ const eventSchema = z.object({
   /** 会话的完整回复 */
   report: z.string().optional(),
   session: z.string().optional(),
+  /** 这个进度会话当前因额度用完而停住，可直接点续跑 */
+  quotaResume: z.boolean().optional(),
 });
 export type TicketEvent = z.output<typeof eventSchema>;
 

@@ -70,7 +70,7 @@ function show(at?: { repo: string; ref: string }): void {
   if (!app.isReady()) return;
   if (!window) {
     window = new BrowserWindow({
-      width: 1280, height: 820, minWidth: 960, minHeight: 600,
+      width: 1120, height: 780, minWidth: 940, minHeight: 580,
       autoHideMenuBar: true,
       titleBarStyle: MAC ? "hiddenInset" : "default",
       ...(!MAC && { icon: APP_ICON }),

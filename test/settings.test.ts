@@ -63,7 +63,11 @@ describe("提示词", () => {
 describe("团队设置", () => {
   it("写进 Issue 再读出来不变，提示词里有代码块也一样", () => {
     const prompt = "先跑：\n```json\n{}\n```\n再看 <!-- 注释 -->";
-    const saved = team({ trunk: "bot/main", dev: { model: "a/b", prompt } });
+    const saved = team({
+      trunk: "bot/main",
+      dev: { model: "a/b", prompt },
+      reviewers: [{ id: "carbon", model: "a/b", fallback: { model: "c/d", thinking: "high" }, timeoutMinutes: 60 }],
+    });
     const state = parseTeam(renderTeam(saved));
     assert.deepEqual(state.status === "ready" && state.values, saved);
     // 网页上编辑过的正文换行是 CRLF

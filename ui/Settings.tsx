@@ -30,7 +30,7 @@ export function Settings({ state, reload, openProject, addProject, adding }: { s
         </Row>
       </header>
       <ScrollArea flex={1} scrollbarSize={7}>
-        <Stack gap={16} p="20px 28px 40px" maw={780}>
+        <Stack gap={16} p="24px 28px 40px" maw={740} mx="auto" w="100%">
           <Panel title="编程工具与本机">
             <Setting label="编程工具" hint="手上的单都合并或关闭、清理完后才能切换" error={tool.error}>
               <Row gap={8} wrap="nowrap">
@@ -92,12 +92,12 @@ export function Settings({ state, reload, openProject, addProject, adding }: { s
                     {MODES.find((m) => m.value === p.mode)!.label}
                   </Badge>
                   <Tooltip label="项目设置">
-                    <ActionIcon variant="default" aria-label={`设置 ${p.repo}`} onClick={() => openProject(p.repo)}>
+                    <ActionIcon variant="default" size={30} aria-label={`设置 ${p.repo}`} onClick={() => openProject(p.repo)}>
                       <IconSettings size={15} />
                     </ActionIcon>
                   </Tooltip>
                   <Tooltip label="移除项目">
-                    <ActionIcon variant="subtle" color="gray" disabled={off} aria-label={`移除 ${p.repo}`} onClick={() => setRemoving(p.repo)}>
+                    <ActionIcon variant="subtle" color="gray" size={30} disabled={off} aria-label={`移除 ${p.repo}`} onClick={() => setRemoving(p.repo)}>
                       <IconTrash size={15} />
                     </ActionIcon>
                   </Tooltip>

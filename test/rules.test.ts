@@ -536,6 +536,112 @@ describe("会话", () => {
     assert.deepEqual(started(run(task(), local(), { quota: { other: NOW + 1 } })), ["dev"]);
   });
 
+  test("审核者备用模型：主模型限额或失败重试用完时自动切换，备用也失败才停单", () => {
+    const withFallback = settings({
+      reviewers: [
+        { id: "a", model: "p1/ra", account: "p1", fallback: { model: "p2/fa", account: "p2" } },
+      ],
+      retries: 1,
+    });
+
+    // 1. 启动前主模型账号已在限额期，直接用备用模型启动，不挂 auto:quota
+    const fromQuota = run(checking(), local(), { settings: withFallback, quota: { p1: NOW + 10 * MINUTE } });
+    assert.deepEqual(fromQuota, [{
+      type: "start",
+      key: "issue:1/1/review/0/h1/first/a/fallback/0",
+      prompt: "review",
+      role: "review",
+      agent: { model: "p2/fa", account: "p2" },
+      reviewer: "a",
+      head: "h1",
+    }]);
+
+    // 2. 主审核会话运行中撞到限额且备用账号可用：先停主会话，不挂 auto:quota
+    const primaryQuota = worked("review/0/h1/first/a/0", { kind: "crashed" }, {
+      id: "ra0", role: "review", reviewer: "a", head: "h1", state: "quota", quotaUntil: NOW + 10 * MINUTE,
+    });
+    assert.deepEqual(
+      run(checking(), local([primaryQuota]), { settings: withFallback, quota: { p1: NOW + 10 * MINUTE } }),
+      [{ type: "stop", session: "ra0" }],
+    );
+
+    // 3. 备用账号也受限额限制时，不切备用，走原有 auto:quota 等待
+    assert.deepEqual(
+      run(checking(), local([primaryQuota]), { settings: withFallback, quota: { p1: NOW + 10 * MINUTE, p2: NOW + 10 * MINUTE } }),
+      [
+        { type: "label", target: "pr", add: ["auto:quota"], remove: [] },
+        { type: "label", target: "issue", add: ["auto:quota"], remove: [] },
+      ],
+    );
+
+    // 4. 主模型崩溃重试用完后切换到备用模型；备用模型出结论照常发布
+    const primaryFailed = [
+      worked("review/0/h1/first/a/0", { kind: "crashed" }, { id: "ra0", role: "review", reviewer: "a", head: "h1" }),
+      worked("review/0/h1/first/a/1", { kind: "crashed" }, { id: "ra1", role: "review", reviewer: "a", head: "h1" }),
+    ];
+    assert.deepEqual(run(checking(), local(primaryFailed), { settings: withFallback }), [{
+      type: "start",
+      key: "issue:1/1/review/0/h1/first/a/fallback/0",
+      prompt: "review",
+      role: "review",
+      agent: { model: "p2/fa", account: "p2" },
+      reviewer: "a",
+      head: "h1",
+    }]);
+    const fallbackVerdict = worked("review/0/h1/first/a/fallback/0", { kind: "verdict", head: "h1", pass: true }, {
+      id: "fa0", role: "review", reviewer: "a", head: "h1",
+    });
+    assert.deepEqual(run(checking(), local([...primaryFailed, fallbackVerdict]), { settings: withFallback }), [
+      { type: "verdict", verdict: { reviewer: "a", head: "h1", pass: true } },
+    ]);
+
+    // 5. 备用模型也重试用完后，才判 no_verdict
+    const bothFailed = [
+      ...primaryFailed,
+      worked("review/0/h1/first/a/fallback/0", { kind: "crashed" }, { id: "fa0", role: "review", reviewer: "a", head: "h1" }),
+      worked("review/0/h1/first/a/fallback/1", { kind: "crashed" }, { id: "fa1", role: "review", reviewer: "a", head: "h1" }),
+    ];
+    assert.equal(stopReason(run(checking(), local(bothFailed), { settings: withFallback })), "no_verdict");
+
+    // 6. 已经切到备用后，即使主账号额度恢复，本轮也不切回主模型
+    const fallbackOnce = [
+      ...primaryFailed.slice(0, 1),
+      worked("review/0/h1/first/a/fallback/0", { kind: "crashed" }, { id: "fa0", role: "review", reviewer: "a", head: "h1" }),
+    ];
+    assert.deepEqual(run(checking(), local(fallbackOnce), { settings: withFallback }), [{
+      type: "start",
+      key: "issue:1/1/review/0/h1/first/a/fallback/1",
+      prompt: "review",
+      role: "review",
+      agent: { model: "p2/fa", account: "p2" },
+      reviewer: "a",
+      head: "h1",
+    }]);
+
+    // 7. retries 为 0 时，主模型 malformed 仍先追问一次，追问仍无结论才切备用
+    const zeroRetry = settings({ ...withFallback, retries: 0 });
+    const malformed = worked("review/0/h1/first/a/0", { kind: "malformed" }, { id: "ra0", role: "review", reviewer: "a", head: "h1" });
+    assert.deepEqual(run(checking(), local([malformed]), { settings: zeroRetry }), [
+      { type: "send", session: "ra0", key: "issue:1/1/review/0/h1/first/a/0/ask", prompt: "verdict" },
+    ]);
+    const stillMalformed = session({
+      id: "ra0", role: "review", reviewer: "a", head: "h1",
+      turns: [
+        { key: "issue:1/1/review/0/h1/first/a/0", outcome: { kind: "malformed" } },
+        { key: "issue:1/1/review/0/h1/first/a/0/ask", outcome: { kind: "malformed" } },
+      ],
+    });
+    assert.deepEqual(run(checking(), local([stillMalformed]), { settings: zeroRetry }), [{
+      type: "start",
+      key: "issue:1/1/review/0/h1/first/a/fallback/0",
+      prompt: "review",
+      role: "review",
+      agent: { model: "p2/fa", account: "p2" },
+      reviewer: "a",
+      head: "h1",
+    }]);
+  });
+
   test("暂停时不启动会话", () => assert.deepEqual(run(task(), local(), { paused: true }), []));
 
   test("单子暂停：立即停掉名下所有在跑会话且不启动新会话；恢复后续接且不计崩溃重试", () => {
