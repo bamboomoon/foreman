@@ -29,12 +29,13 @@ let team = {
   jobs: [{ id: "qa", name: "每日 QA", enabled: true, days: job.days, time: "03:00", timezone: job.timezone, skipUnchanged: true, prompt: "巡检 {{repo}}", timeoutMinutes: 60, issue: 21, since: 1, ...agent }],
 };
 let settings = { tool: "alma", notify: true, machine: { name: "一号机", total: 2, paused: false, projects: [{ repo: "o/web", dir: "/code/web", issue: 9, jobs: true, mode: "on" }] } };
+let quotas = [{ account: "claude", until: now + 3_600_000 }];
 let revision = 1;
 let conflict = false;
 let window;
 
 const reads = {
-  state: () => ({ settings, hostname: "电脑", tool: { connected: true }, board: { readAt: now, used: 1, total: 2, projects: [{ repo: "o/web", paused: team.paused, used: 1 }], cards, jobs }, problems: [], log: [{ at: now, message: "记录一条" }] }),
+  state: () => ({ settings, hostname: "电脑", tool: { connected: true }, board: { readAt: now, used: 1, total: 2, projects: [{ repo: "o/web", paused: team.paused, used: 1 }], cards, jobs, quotas }, problems: [], log: [{ at: now, message: "记录一条" }] }),
   readTeam: () => ({ status: "ready", revision: String(revision), values: team }),
   models: () => [{ value: "claude", label: "Claude", state: "ready", modes: [], models: [{ value: "opus", label: "Opus", preferred: true, thinking: [{ value: "high", label: "high" }] }, { value: "sonnet", label: "Sonnet", preferred: false, thinking: [] }] }],
   loginItem: () => undefined,
@@ -59,6 +60,9 @@ const writes = {
       const stillQuota = events.some((e) => e.quotaResume);
       return { ...c, quota: stillQuota || undefined, events, hints: stillQuota ? c.hints : c.hints.filter((h) => !h.startsWith("模型额度用完")) };
     });
+  },
+  clearQuota: (account) => {
+    quotas = quotas.filter((q) => q.account !== account);
   },
   command: () => { throw new Error("这张单刚刚变了"); },
 };

@@ -554,6 +554,7 @@ describe("会话", () => {
       agent: { model: "p2/fa", account: "p2" },
       reviewer: "a",
       head: "h1",
+      fallbackReason: "quota",
     }]);
 
     // 2. 主审核会话运行中撞到限额且备用账号可用：先停主会话，不挂 auto:quota
@@ -587,6 +588,7 @@ describe("会话", () => {
       agent: { model: "p2/fa", account: "p2" },
       reviewer: "a",
       head: "h1",
+      fallbackReason: "failed",
     }]);
     const fallbackVerdict = worked("review/0/h1/first/a/fallback/0", { kind: "verdict", head: "h1", pass: true }, {
       id: "fa0", role: "review", reviewer: "a", head: "h1",
@@ -616,6 +618,7 @@ describe("会话", () => {
       agent: { model: "p2/fa", account: "p2" },
       reviewer: "a",
       head: "h1",
+      fallbackReason: "quota",
     }]);
 
     // 7. retries 为 0 时，主模型 malformed 仍先追问一次，追问仍无结论才切备用
@@ -639,6 +642,7 @@ describe("会话", () => {
       agent: { model: "p2/fa", account: "p2" },
       reviewer: "a",
       head: "h1",
+      fallbackReason: "failed",
     }]);
   });
 

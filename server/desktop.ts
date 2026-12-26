@@ -64,6 +64,7 @@ export class Desktop implements Handlers {
       log,
       pausedRound: (key) => this.records.pausedRound(key),
       setPaused: (key, round) => this.records.setPaused(key, round),
+      clearQuota: (account) => this.records.clearQuota(account, Date.now()),
     });
   }
 
@@ -313,6 +314,13 @@ export class Desktop implements Handlers {
   resumeQuota: Api["resumeQuota"] = async (repo, ref, session) => {
     await this.engine.resumeQuota(repo, ref, session);
     this.log(`${repo} ${ref} 已发送继续，恢复限额会话 ${session}`);
+    this.o.changed?.();
+    void this.tick();
+  };
+
+  clearQuota: Api["clearQuota"] = async (account) => {
+    this.engine.clearQuota(account);
+    this.log(`已手动清除 ${account} 的限额冷却记录`);
     this.o.changed?.();
     void this.tick();
   };

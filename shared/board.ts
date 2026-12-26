@@ -98,5 +98,7 @@ export const boardSchema = z.object({
   })),
   cards: z.array(cardSchema),
   jobs: z.array(jobCardSchema),
+  /** 本机当前处于限额冷却期的账号（提供方）及预计恢复时间 */
+  quotas: z.array(z.object({ account: z.string(), until: z.number() })).default([]),
 });
 export type Board = z.output<typeof boardSchema>;

@@ -51,6 +51,8 @@ export interface EngineOptions {
   /** 单独暂停的单子对应的认领轮次 */
   pausedRound?(key: string): number | undefined;
   setPaused?(key: string, round: number | undefined): void;
+  /** 清除某个提供方的限额冷却记录 */
+  clearQuota?(account: string): void;
 }
 
 /** 一轮里同一张单最多走几步，防止事实不收敛时停不下来 */
@@ -133,10 +135,14 @@ export class Engine {
   }
 
   board(now = Date.now()): Board {
-    if (!this.setup) return { readAt: 0, used: 0, projects: [], cards: [], jobs: [] };
+    if (!this.setup) return { readAt: 0, used: 0, projects: [], cards: [], jobs: [], quotas: [] };
     const { machine, total, paused, projects } = this.setup;
     const items = [...this.seen.values()];
     const mine = items.filter((i) => !i.project.dryRun && currentClaim(i.snapshot.task)?.machine === machine.id && holdsSlot(i.snapshot.task));
+    const quotas = Object.entries(quotaOf(items))
+      .filter(([, until]) => until > now)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([account, until]) => ({ account, until }));
     return {
       readAt: this.readAt,
       used: mine.length,
@@ -147,6 +153,7 @@ export class Engine {
       })),
       cards: items.flatMap((item) => cardOf(item, { machine: machine.id, now, paused: paused || item.project.paused, taskPaused: this.isTaskPaused(item) }) ?? []),
       jobs: this.periodic.cards(projects, now),
+      quotas,
     };
   }
 
@@ -202,6 +209,12 @@ export class Engine {
     }
     await project.sessions.resume(target.id);
     await this.look(project, ref);
+  }
+
+  /** 手动清除某个提供方（账号）的限额冷却，适用于已切换账号或额度提前恢复 */
+  clearQuota(account: string): void {
+    this.o.clearQuota?.(account);
+    for (const item of this.seen.values()) delete item.observed.quota[account];
   }
 
   /** 面板上的按钮，等同于人改标签 */
@@ -534,7 +547,10 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 function describe(action: Action): string {
   switch (action.type) {
-    case "start": return `开会话 ${action.key}（${action.agent.model}）`;
+    case "start": {
+      const reason = action.fallbackReason === "quota" ? "，主模型额度用完自动切换备用" : action.fallbackReason === "failed" ? "，主模型执行失败自动切换备用" : "";
+      return `开会话 ${action.key}（${action.agent.model}${reason}）`;
+    }
     case "send": return `续接会话 ${action.key}`;
     case "resume": return "向限额停住的会话发送继续";
     case "label": return `标签 ${action.target} ${[...action.add.map((l) => `+${l}`), ...action.remove.map((l) => `-${l}`)].join(" ")}`;
@@ -545,8 +561,13 @@ function describe(action: Action): string {
 
 /** 只读试跑时给人看的打算：开会话最要紧，没有才说别的 */
 function intentOf(actions: Action[], task: Task): string {
-  const work = actions.flatMap((a) =>
-    a.type === "start" ? [`开会话：${titleOf(a.key, task, a.reviewer)}（${a.agent.model}）`] : a.type === "send" ? [`接着原来的会话：${titleOf(a.key, task)}`] : []);
+  const work = actions.flatMap((a) => {
+    if (a.type === "start") {
+      const reason = a.fallbackReason === "quota" ? "，主模型额度用完切换备用" : a.fallbackReason === "failed" ? "，主模型失败切换备用" : "";
+      return [`开会话：${titleOf(a.key, task, a.reviewer)}（${a.agent.model}${reason}）`];
+    }
+    return a.type === "send" ? [`接着原来的会话：${titleOf(a.key, task)}`] : [];
+  });
   if (work.length) return work.join("；");
   const has = (type: Action["type"]) => actions.some((a) => a.type === type);
   if (has("resume")) return "向限额停住的会话发送继续";

@@ -1,5 +1,5 @@
-import { ActionIcon, Badge, Divider, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
-import { IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
+import { ActionIcon, Badge, Divider, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
+import { IconAlertTriangle, IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
 import appIcon from "../assets/icon.svg";
 import type { Card, Column } from "../shared/board.ts";
 import type { DesktopState } from "../shared/desktop.ts";
@@ -97,6 +97,34 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
           })}
         </Stack>
       </ScrollArea>
+
+      {board.quotas.length ? (
+        <div className="side-quota" aria-label="限额冷却">
+          <Row gap={5} mb={4} wrap="nowrap">
+            <IconAlertTriangle size={12} color="var(--warn)" style={{ flex: "none" }} />
+            <Text size="xs" fw={600} c="var(--warn)">限额冷却中</Text>
+          </Row>
+          <Stack gap={4}>
+            {board.quotas.map(({ account, until }) => {
+              const hhmm = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(until);
+              return (
+                <Row key={account} justify="space-between" wrap="nowrap" gap={6}>
+                  <Text size="xs" c="dimmed" truncate>{`${account} · ${hhmm}`}</Text>
+                  <Tooltip label="已切换账号或额度已恢复？点击清除该提供方的限额冷却">
+                    <UnstyledButton
+                      disabled={busy}
+                      aria-label={`清除 ${account} 限额`}
+                      onClick={() => void run(() => api.clearQuota(account), `已清除 ${account} 的限额冷却`)}
+                    >
+                      <Text size="xs" fw={600} c="indigo">已恢复</Text>
+                    </UnstyledButton>
+                  </Tooltip>
+                </Row>
+              );
+            })}
+          </Stack>
+        </div>
+      ) : null}
 
       <div className="side-footer">
         <Row justify="space-between" wrap="nowrap" gap={6}>

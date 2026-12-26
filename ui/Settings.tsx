@@ -75,6 +75,28 @@ export function Settings({ state, reload, openProject, addProject, adding }: { s
                 onBlur={(e) => { const name = e.currentTarget.value.trim(); if (name !== machine.name) saveMachine({ name }); }}
               />
             </Setting>
+            {state.board.quotas.length ? (
+              <Setting label="限额冷却" hint="已在编程工具里切换账号或额度已恢复时，可清除对应提供方的冷却记录">
+                <Stack gap={6} align="flex-end">
+                  {state.board.quotas.map(({ account, until }) => {
+                    const hhmm = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(until);
+                    return (
+                      <Row key={account} gap={8} wrap="nowrap">
+                        <Badge size="sm" variant="light" color="yellow">{`${account} · 预计 ${hhmm} 恢复`}</Badge>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          loading={busy}
+                          onClick={() => void run(async () => { await api.clearQuota(account); await reload(); }, `已清除 ${account} 的限额冷却`)}
+                        >
+                          已恢复
+                        </Button>
+                      </Row>
+                    );
+                  })}
+                </Stack>
+              </Setting>
+            ) : null}
           </Panel>
 
           <Panel

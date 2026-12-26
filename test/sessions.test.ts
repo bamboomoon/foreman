@@ -264,6 +264,15 @@ describe("本机会话", () => {
     assert.equal(after.quotaUntil, undefined);
     assert.equal(after.humanAt, undefined);
     assert.equal(after.turns.length, 1);
+
+    // 停掉后旧限额记录仍留在 observed.quota，手动清除后忽略旧错误，新错误仍会生效
+    tool.reply("s1", "Usage limit reached");
+    await s.stop("s1");
+    assert.ok((await s.read(snapshot())).quota["claude"] !== undefined);
+    const rec = new Records(dataDir(), (m) => logs.push(m));
+    rec.clearQuota("claude", Date.now() + 1000);
+    const sAfter = new LocalSessions(tool, rec, { repo: "o/r", trunk: "main", dir: repo });
+    assert.equal((await sAfter.read(snapshot())).quota["claude"], undefined);
   });
 
   it("归档后忘掉这张单；有未提交内容时归档失败，记录还在", async () => {

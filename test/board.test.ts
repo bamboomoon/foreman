@@ -189,4 +189,35 @@ describe("四道工序和过程", () => {
     assert.deepEqual(events.map((e) => e.kind), ["pass", "work", "reject", "claim"]);
     assert.ok(events.slice(0, 3).every((e) => e.at === undefined));
   });
+  it("备用模型审核会在过程里标明原因", () => {
+    const t = task({ pr: pr({ head: "h1" }) }, [adopted]);
+    const keyQuota = "issue:7/1/review/0/h1/first/a/fallback/0";
+    const keyFailed = "issue:7/1/review/0/h1/first/b/fallback/0";
+    const s1: Session = { id: "s1", role: "review", reviewer: "a", head: "h1", state: "running", startedAt: 1, lastActivityAt: 1, turns: [{ key: keyQuota }] };
+    const s2: Session = { id: "s2", role: "review", reviewer: "b", head: "h1", state: "ended", startedAt: 1, lastActivityAt: 1, turns: [{ key: keyFailed, outcome: { kind: "verdict", head: "h1", pass: true } }] };
+    const c = cardOf(
+      {
+        project: { repo: "o/r", settings: settings(), dryRun: false },
+        snapshot: { task: t, title: "标题", url: "issue", prUrl: "pr", branch: "b", upstream: [] },
+        observed: {
+          local: { sessions: [s1, s2] },
+          quota: {},
+          view: {
+            workspaceId: "w",
+            sessions: {
+              s1: { title: "s1", model: "p2/fa", turns: { [keyQuota]: { at: NOW - 10, fallback: "quota" } } },
+              s2: { title: "s2", model: "p2/fb", turns: { [keyFailed]: { at: NOW - 20, endedAt: NOW - 5, fallback: "failed" } } },
+            },
+          },
+        },
+      },
+      { machine: "m", now: NOW, paused: false },
+    )!;
+    const e1 = c.events.find((e) => e.session === "s1")!;
+    const e2 = c.events.find((e) => e.session === "s2")!;
+    assert.equal(e1.title, "a 审核（备用）中");
+    assert.equal(e1.text, "主模型额度用完，自动切换 · p2/fa");
+    assert.equal(e2.title, "b 审核（备用）通过");
+    assert.equal(e2.text, "主模型执行失败，自动切换 · p2/fb");
+  });
 });

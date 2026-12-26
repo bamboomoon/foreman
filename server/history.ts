@@ -47,7 +47,12 @@ const OUTCOME: Record<Exclude<Outcome["kind"], "verdict">, { kind: TicketEvent["
   paused: { kind: "work", text: "已暂停" },
   malformed: { kind: "broken", text: "没有给出结论" },
 };
-type View = Record<string, { model: string; turns?: Record<string, { at: Time; endedAt?: Time }> }>;
+type View = Record<string, { model: string; turns?: Record<string, { at: Time; endedAt?: Time; fallback?: "quota" | "failed" }> }>;
+
+const FALLBACK_TEXT: Record<"quota" | "failed", string> = {
+  quota: "主模型额度用完，自动切换",
+  failed: "主模型执行失败，自动切换",
+};
 
 /** 本机的会话有时间和回复；别的机器做的，从评论里的结论和进度记录补上 */
 export function eventsOf(task: Task, sessions: Session[], view: View, options: { canResumeQuota?: boolean } = {}): TicketEvent[] {
@@ -68,7 +73,9 @@ export function eventsOf(task: Task, sessions: Session[], view: View, options: {
       const base = { at, session: s.id, ...(report !== undefined && { report }) };
       const name = step === "rework" ? (reworks.get(`${epoch}/${attempt}`) ?? "返工") : step === "base" ? "合并前置" : "开发";
       if (step === "rework") seen.add(`${epoch}/${attempt}`);
-      const title = s.reviewer === undefined ? name : `${s.reviewer} 审核`;
+      const isFallback = step === "review" && key.split("/")[7] === "fallback";
+      const fallbackNote = isFallback ? (times?.fallback ? FALLBACK_TEXT[times.fallback] : "自动切换备用模型") : undefined;
+      const title = s.reviewer === undefined ? name : isFallback ? `${s.reviewer} 审核（备用）` : `${s.reviewer} 审核`;
       if (s.state === "quota" && idx === s.turns.length - 1) {
         const quotaText = s.quotaUntil !== undefined
           ? `模型额度用完，预计 ${hhmmOf(s.quotaUntil + QUOTA_RESUME_BUFFER)} 自动续跑`
@@ -77,14 +84,14 @@ export function eventsOf(task: Task, sessions: Session[], view: View, options: {
           ...base,
           kind: "ask",
           title: `${title}（额度用完）`,
-          text: [quotaText, model].filter(Boolean).join(" · "),
+          text: [fallbackNote, quotaText, model].filter(Boolean).join(" · "),
           ...(options.canResumeQuota && { quotaResume: true }),
         });
-      } else if (!outcome) events.push({ ...base, kind: "running", title: `${title}中`, text: model });
+      } else if (!outcome) events.push({ ...base, kind: "running", title: `${title}中`, text: [fallbackNote, model].filter(Boolean).join(" · ") });
       else if (outcome.kind === "verdict") {
         seen.add(`${s.reviewer} ${outcome.head}`);
-        events.push({ ...base, kind: outcome.pass ? "pass" : "reject", title: `${title}${outcome.pass ? "通过" : "不通过"}`, text: model });
-      } else events.push({ ...base, kind: OUTCOME[outcome.kind].kind, title, text: [OUTCOME[outcome.kind].text, model].filter(Boolean).join(" · ") });
+        events.push({ ...base, kind: outcome.pass ? "pass" : "reject", title: `${title}${outcome.pass ? "通过" : "不通过"}`, text: [fallbackNote, model].filter(Boolean).join(" · ") });
+      } else events.push({ ...base, kind: OUTCOME[outcome.kind].kind, title, text: [fallbackNote, OUTCOME[outcome.kind].text, model].filter(Boolean).join(" · ") });
     }
   }
   const untimed: TicketEvent[] = [];

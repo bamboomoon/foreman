@@ -275,6 +275,27 @@ describe("调度循环", () => {
     await e.tick();
     assert.ok(w.calls.includes("resume s1"));
   });
+  it("面板展示限额冷却中的提供方，并支持手动清除", async () => {
+    const w = new World();
+    const task = w.queued(1);
+    task.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    const until = Date.now() + 30 * 60_000;
+    const project = w.project();
+    const read = project.sessions.read.bind(project.sessions);
+    project.sessions.read = async (snap) => ({ ...(await read(snap)), quota: { claude: until } });
+    const cleared: string[] = [];
+    const e = new Engine({
+      load: async () => ({ machine: { id: "m", name: "机器" }, total: 2, paused: false, projects: [project], incomplete: false }),
+      log: () => {},
+      claimWait: 1,
+      clearQuota: (account) => cleared.push(account),
+    });
+    await e.tick();
+    assert.deepEqual(e.board().quotas, [{ account: "claude", until }]);
+    e.clearQuota("claude");
+    assert.deepEqual(cleared, ["claude"]);
+    assert.deepEqual(e.board().quotas, []);
+  });
   it("有单没读到时不接新单，已有的照做", async () => {
     const w = new World();
     w.queued(1).claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });

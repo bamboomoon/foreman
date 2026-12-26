@@ -26,7 +26,7 @@ export interface Transcript {
 }
 
 /** 从会话记录还原程序派过哪些活、各自的结果 */
-export function readTranscript(t: Transcript): Pick<Session, "turns" | "humanAt"> & { quotaUntil?: Time } {
+export function readTranscript(t: Transcript): Pick<Session, "turns" | "humanAt"> & { quotaUntil?: Time; quotaAt?: Time } {
   const turns: { key: string; replies: Entry[] }[] = [];
   let humanAt: Time | undefined;
   for (const [i, e] of t.entries.entries()) {
@@ -40,7 +40,7 @@ export function readTranscript(t: Transcript): Pick<Session, "turns" | "humanAt"
     turns.at(-1)?.replies.push(e);
   }
 
-  const quotaUntil = t.settled ? quotaOf(t) : undefined;
+  const quota = t.settled ? quotaOf(t) : undefined;
   return {
     turns: turns.map(({ key, replies }, i): Turn => {
       const last = i === turns.length - 1;
@@ -49,13 +49,18 @@ export function readTranscript(t: Transcript): Pick<Session, "turns" | "humanAt"
       return { key, outcome: outcomeOf(t, replies, last), ...(text !== undefined && { report: reportOf(text) }) };
     }),
     ...(humanAt !== undefined && { humanAt }),
-    ...(quotaUntil !== undefined && { quotaUntil }),
+    ...(quota !== undefined && { quotaUntil: quota.until, quotaAt: quota.at }),
   };
 }
 
-function quotaOf(t: Transcript): Time | undefined {
+function quotaOf(t: Transcript): { until: Time; at: Time } | undefined {
   const last = t.entries.at(-1);
-  return noticeAt(last) ?? (t.error === undefined ? undefined : quotaResetAt(t.error, last?.at ?? t.updatedAt));
+  const fromEntry = noticeAt(last);
+  if (fromEntry !== undefined) return { until: fromEntry, at: last!.at };
+  if (t.error === undefined) return undefined;
+  const at = last?.at ?? t.updatedAt;
+  const fromError = quotaResetAt(t.error, at);
+  return fromError === undefined ? undefined : { until: fromError, at };
 }
 
 function noticeAt(e: Entry | undefined): Time | undefined {

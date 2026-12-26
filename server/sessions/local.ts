@@ -139,7 +139,7 @@ export class LocalSessions implements Sessions {
     const key = recorded ?? firstKey(entries, (id) => this.keyOf(id));
     const { role, reviewer, head } = key === undefined ? { role: "writer" as const } : roleOf(key);
     const account = key === undefined ? undefined : this.records.data.sent[this.prefix + key]?.account;
-    const { quotaUntil, ...facts } = readTranscript({
+    const { quotaUntil, quotaAt, ...facts } = readTranscript({
       entries,
       role,
       settled: !running,
@@ -155,6 +155,8 @@ export class LocalSessions implements Sessions {
     // 停过之后又派了新活，那次停止就不算了
     const stopped = stopAt !== undefined && stopAt >= lastMessageAt;
     const state = running ? "running" : quotaUntil !== undefined && !stopped ? "quota" : "ended";
+    const clearedAt = account === undefined ? undefined : this.records.quotaClearedAt(account);
+    const activeQuotaUntil = quotaUntil !== undefined && (clearedAt === undefined || (quotaAt ?? 0) > clearedAt) ? quotaUntil : undefined;
     const session: Session = {
       id: tool.id,
       role,
@@ -169,17 +171,19 @@ export class LocalSessions implements Sessions {
       ...(stopped && { stopRequestedAt: stopAt }),
       ...(chosenAt !== undefined && { chosenAt }),
     };
-    return { session, ...(account !== undefined && { account }), ...(quotaUntil !== undefined && { quotaUntil }) };
+    return { session, ...(account !== undefined && { account }), ...(activeQuotaUntil !== undefined && { quotaUntil: activeQuotaUntil }) };
   }
 
   /** 只用来显示，取刚读过的记录 */
-  private turnTimes(tool: ToolSession): Record<string, { at: Time; endedAt?: Time }> {
-    const times: Record<string, { at: Time; endedAt?: Time }> = {};
-    let last: { at: Time; endedAt?: Time } | undefined;
+  private turnTimes(tool: ToolSession): Record<string, { at: Time; endedAt?: Time; fallback?: "quota" | "failed" }> {
+    const times: Record<string, { at: Time; endedAt?: Time; fallback?: "quota" | "failed" }> = {};
+    let last: { at: Time; endedAt?: Time; fallback?: "quota" | "failed" } | undefined;
     for (const e of this.transcripts.get(tool.id)?.entries ?? []) {
       const key = e.type === "message" && e.id !== undefined ? this.keyOf(e.id) : undefined;
-      if (key !== undefined) times[key] = last = { at: e.at };
-      else if (last) last.endedAt = e.at;
+      if (key !== undefined) {
+        const fallback = this.records.data.sent[this.prefix + key]?.fallback;
+        times[key] = last = { at: e.at, ...(fallback !== undefined && { fallback }) };
+      } else if (last) last.endedAt = e.at;
     }
     if (tool.running && last) delete last.endedAt;
     return times;
@@ -261,11 +265,11 @@ export class LocalSessions implements Sessions {
     await this.launch(place, launch);
   }
 
-  private async launch(place: Place, { key, agent, title, text }: Pick<Launch, "key" | "agent" | "title" | "text">): Promise<void> {
+  private async launch(place: Place, { key, agent, title, text, fallbackReason }: Pick<Launch, "key" | "agent" | "title" | "text" | "fallbackReason">): Promise<void> {
     const id = this.prefix + key;
     // 上次派到一半：可能已经开出来了，只是没等到答复
     const started = this.records.data.sent[id] && (await this.sessionWith(place, id));
-    this.records.data.sent[id] = { account: agent.account };
+    this.records.data.sent[id] = { account: agent.account, ...(fallbackReason !== undefined && { fallback: fallbackReason }) };
     this.records.save();
     const session = started ?? (await this.tool.start(place.id, { id, agent, title, text }));
     this.records.setSession(session, { key });

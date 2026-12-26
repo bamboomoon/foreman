@@ -37,9 +37,11 @@ const schema = z.object({
   places: z.array(place),
   sessions: z.record(z.string(), session),
   /** 派过的活，按消息编号记；派之前就写 */
-  sent: z.record(z.string(), z.object({ account: z.string().optional() })),
+  sent: z.record(z.string(), z.object({ account: z.string().optional(), fallback: z.enum(["quota", "failed"]).optional() })),
   /** 单独暂停的单子，按 `${repo}/${ref}` 记下当时的认领轮次 */
   paused: z.record(z.string(), z.number()).default({}),
+  /** 人手动清除过的账号限额冷却时间，忽略早于该时间的旧限额报错 */
+  quotaCleared: z.record(z.string(), z.number()).default({}),
 });
 
 export type PlaceRecord = z.infer<typeof place>;
@@ -84,6 +86,15 @@ export class Records {
     this.save();
   }
 
+  quotaClearedAt(account: string): number | undefined {
+    return this.data.quotaCleared[account];
+  }
+
+  clearQuota(account: string, at: number): void {
+    this.data.quotaCleared[account] = at;
+    this.save();
+  }
+
   /** 工作区归档后，连同里面的会话一起忘掉 */
   forget(record: PlaceRecord, sessions: string[], sentPrefix: string): void {
     this.data.places.splice(this.data.places.indexOf(record), 1);
@@ -94,7 +105,7 @@ export class Records {
   }
 
   private load(log: (message: string) => void): Data {
-    const empty: Data = { version: 1, scanned: [], places: [], sessions: {}, sent: {}, paused: {} };
+    const empty: Data = { version: 1, scanned: [], places: [], sessions: {}, sent: {}, paused: {}, quotaCleared: {} };
     let text: string;
     try {
       text = readFileSync(this.file, "utf8");

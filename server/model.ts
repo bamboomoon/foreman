@@ -224,7 +224,7 @@ export type Action =
   | { type: "verdict"; verdict: Verdict }
   | { type: "retarget" }
   | { type: "prepare-base" }
-  | { type: "start"; key: string; prompt: Prompt; role: Session["role"]; agent: Agent; reviewer?: string; head?: string }
+  | { type: "start"; key: string; prompt: Prompt; role: Session["role"]; agent: Agent; reviewer?: string; head?: string; fallbackReason?: "quota" | "failed" }
   /** 在已有会话里派一件新活 */
   | { type: "send"; session: string; key: string; prompt: Prompt }
   /** 向因额度用完而停住的会话发送“继续” */

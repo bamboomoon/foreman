@@ -102,13 +102,17 @@ try {
     await see("审核 1/2");
     assert.deepEqual(calls("setTaskPaused"), [["o/web", "issue:2", true], ["o/web", "issue:2", false]]);
   });
-  await step("限额续跑（单个进度会话上）", async () => {
+  await step("限额续跑（单个进度会话上）与清除账号限额冷却", async () => {
     await click("导出报表");
     await see("预计 15:02 自动续跑");
     await see("暂停");
     await click("续跑");
     await see("已发送继续，会话续跑中");
     assert.deepEqual(calls("resumeQuota"), [["o/web", "issue:5", "s5"]]);
+    await see("限额冷却中");
+    await click("清除 claude 限额");
+    await see("已清除 claude 的限额冷却");
+    assert.deepEqual(calls("clearQuota"), [["claude"]]);
     await click("登录提示");
   });
   await step("操作先确认，失败时写原因", async () => {

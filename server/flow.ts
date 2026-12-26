@@ -367,6 +367,7 @@ class Decision {
           (primaryInQuota && !fallbackInQuota) ||
           (!primaryNeedsAsk && primaryFailures > this.ctx.settings.retries));
 
+      const fallbackReason = useFallback ? (primaryFailures > this.ctx.settings.retries ? "failed" : "quota") : undefined;
       const activeBase = useFallback ? fallbackBase : base;
       const activeAgent = useFallback ? fallback! : agent;
       const tried = useFallback ? fallbackTried : primaryTried;
@@ -379,7 +380,7 @@ class Decision {
         return [append({ type: "stop", reason: "no_verdict" })];
       } else {
         const prompt = this.rechecking(pr) ? "recheck" : "review";
-        actions.push(...this.start(`${activeBase}/${tried.length}`, prompt, "review", activeAgent, { reviewer: id, head: pr.head }));
+        actions.push(...this.start(`${activeBase}/${tried.length}`, prompt, "review", activeAgent, { reviewer: id, head: pr.head, ...(fallbackReason && { fallbackReason }) }));
       }
     }
     return actions;
@@ -481,7 +482,7 @@ class Decision {
     prompt: Prompt,
     role: Session["role"],
     agent: Agent,
-    extra: { reviewer?: string; head?: string } = {},
+    extra: { reviewer?: string; head?: string; fallbackReason?: "quota" | "failed" } = {},
   ): Action[] {
     if ((this.ctx.quota[agent.account] ?? 0) > this.ctx.now) {
       this.quotaHeld = true;
