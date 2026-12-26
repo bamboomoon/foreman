@@ -80,6 +80,7 @@ export const teamSchema = z.object({
     })
     .prefault({}),
   retries: z.number("要填数字").int("要填整数").nonnegative("不能小于 0").default(1),
+  asks: z.number("要填数字").int("要填整数").nonnegative("不能小于 0").default(3),
   archive: z.boolean().default(true),
   jobs: z.array(job).refine((all) => new Set(all.map((j) => j.id)).size === all.length, "任务编号重复").default([]),
 });

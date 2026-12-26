@@ -54,8 +54,8 @@ describe("会话记录", () => {
     assert.equal(kind([ask("f:a"), reply('{"result":"finished"}')], { stopRequestedAt: AT + 5, pausedAt: AT + 5 }), "finished");
     assert.equal(kind([ask("f:a"), reply("开始"), ask("f:b", AT + 10)], { stopRequestedAt: AT + 5, pausedAt: AT + 5 }), "crashed");
   });
-  it("正常结束但没按格式回复：改代码的按做完算，审核的要追问", () => {
-    assert.equal(read([ask("f:a"), reply("做完了")]).turns[0]!.outcome?.kind, "finished");
+  it("正常结束但没按格式回复：改代码和审核都算 malformed", () => {
+    assert.equal(read([ask("f:a"), reply("做完了")]).turns[0]!.outcome?.kind, "malformed");
     assert.equal(read([ask("f:a"), reply("通过")], { role: "review" }).turns[0]!.outcome?.kind, "malformed");
   });
   it("审核结论：短编号补全，对不上的照原样", () => {

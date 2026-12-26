@@ -143,7 +143,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
           styles={{ list: { display: "flex", flexDirection: "column" }, tabLabel: { textAlign: "left" } }}
         >
           <Tabs.List className="flow-tabs-list">
-            {step("开发", agentText(dev), ["dev", "trunk", "retries"])}
+            {step("开发", agentText(dev), ["dev", "trunk", "retries", "asks"])}
             {step("CI 和冲突", draft.requireCi ? "必须通过" : "不要求", ["ci", "fixAttempts"])}
             {step("审核", reviewers.length ? `${reviewers.length} 个` : "不审核", ["reviewers"])}
             {step("修改", rework.enabled ? `最多 ${rework.rows.length} 次` : "关闭", ["rework"])}
@@ -163,7 +163,8 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                   </Panel>
                   <Panel title="分支与容错">
                     <Setting label="基准分支" hint="从它开始开发，PR 最后也合入它" error={errors.get("trunk")}><TextInput aria-label="基准分支" size="sm" w={180} value={draft.trunk} onChange={(e) => set({ trunk: e.currentTarget.value })} /></Setting>
-                    <Setting label="失败重试" hint="会话崩溃或审核没给结论时，再试几次" error={errors.get("retries")}><Count label="失败重试" unit="次" value={draft.retries} onChange={(retries) => set({ retries })} /></Setting>
+                    <Setting label="无结果追问" hint="会话结束但没按格式给出结果时，在原会话里最多追问几次" error={errors.get("asks")}><Count label="无结果追问" unit="次" value={draft.asks} onChange={(asks) => set({ asks })} /></Setting>
+                    <Setting label="失败重试" hint="会话崩溃或追问后仍没有结果时，新开会话再试几次" error={errors.get("retries")}><Count label="失败重试" unit="次" value={draft.retries} onChange={(retries) => set({ retries })} /></Setting>
                   </Panel>
                 </Stack>
               </Tabs.Panel>

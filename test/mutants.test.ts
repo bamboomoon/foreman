@@ -64,10 +64,14 @@ const MUTANTS: Record<string, Core> = {
     decide: (task, local, ctx) =>
       core.decide(task, { ...local, sessions: local.sessions.map((s) => (s.state === "quota" ? { ...s, quotaUntil: 0 } : s)) }, ctx),
   },
+  追问不限次数: {
+    ...core,
+    decide: (task, local, ctx) => core.decide(task, local, { ...ctx, settings: { ...ctx.settings, asks: Infinity } }),
+  },
 };
 
 /** 次数上限很低时才容易走到 */
-const LOW_LIMITS = new Set(["不数CI和冲突", "返工表用完不停"]);
+const LOW_LIMITS = new Set(["不数CI和冲突", "返工表用完不停", "追问不限次数"]);
 
 for (const [name, mutant] of Object.entries(MUTANTS)) {
   test(`改坏规则必须被发现：${name}`, () => {

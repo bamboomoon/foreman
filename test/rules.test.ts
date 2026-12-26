@@ -235,6 +235,35 @@ describe("开发", () => {
     test(`会话结束却${name}：${reason}`, () => assert.equal(stopReason(run(task(), local([worked("dev/0/0", outcome)]))), reason));
   }
 
+  test("开发会话未按格式给出结果：先在原会话追问上限次数，再换新会话，还不行才停", () => {
+    const cfg = settings({ asks: 3, retries: 1 });
+    const k0 = "issue:1/1/dev/0/0";
+    const s1 = worked("dev/0/0", { kind: "malformed" });
+    assert.deepEqual(run(task(), local([s1]), { settings: cfg }), [{ type: "send", session: "s1", key: `${k0}/ask`, prompt: "result" }]);
+    const ask1 = { ...s1, turns: [...s1.turns, { key: `${k0}/ask`, outcome: { kind: "malformed" } as const }] };
+    assert.deepEqual(run(task(), local([ask1]), { settings: cfg }), [{ type: "send", session: "s1", key: `${k0}/ask/2`, prompt: "result" }]);
+    const ask2 = { ...ask1, turns: [...ask1.turns, { key: `${k0}/ask/2`, outcome: { kind: "malformed" } as const }] };
+    assert.deepEqual(run(task(), local([ask2]), { settings: cfg }), [{ type: "send", session: "s1", key: `${k0}/ask/3`, prompt: "result" }]);
+    const ask3 = { ...ask2, turns: [...ask2.turns, { key: `${k0}/ask/3`, outcome: { kind: "malformed" } as const }] };
+    assert.deepEqual(started(run(task(), local([ask3]), { settings: cfg })), ["dev"]);
+    // 新会话同样享有追问，追问用完仍 malformed 才停 no_result
+    const k1 = "issue:1/1/dev/0/1";
+    const s2 = session({
+      id: "s2",
+      turns: [
+        { key: k1, outcome: { kind: "malformed" } },
+        { key: `${k1}/ask`, outcome: { kind: "malformed" } },
+        { key: `${k1}/ask/2`, outcome: { kind: "malformed" } },
+        { key: `${k1}/ask/3`, outcome: { kind: "malformed" } },
+      ],
+    });
+    assert.equal(stopReason(run(task(), local([ask3, s2]), { settings: cfg })), "no_result");
+    // 已建出 PR 时即使最后 malformed 也直接推进，不再追问
+    assert.deepEqual(appended(run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), local([s1]), { settings: cfg })), [{ type: "adopted" }]);
+    // asks 为 0 时不追问，直接新开会话重试
+    assert.deepEqual(started(run(task(), local([s1]), { settings: settings({ asks: 0, retries: 1 }) })), ["dev"]);
+  });
+
   test("崩溃重试一次，再崩溃才算失败", () => {
     const first = worked("dev/0/0");
     assert.deepEqual(started(run(task(), local([first]))), ["dev"]);
@@ -303,15 +332,19 @@ describe("检查", () => {
     assert.deepEqual(started(run(checking(), local([a, human], dirty))), ["tidy"]);
   });
 
-  test("没有结论：追问一次，再换新会话，还没有就停", () => {
-    const only = settings({ reviewers: [{ id: "a", ...agent }] });
+  test("没有结论：按上限追问，再换新会话，还没有就停", () => {
+    const only = settings({ reviewers: [{ id: "a", ...agent }], asks: 2 });
     const bad = reviewed("a", { kind: "malformed" });
-    const ask = `${bad.turns[0]!.key}/ask`;
-    assert.deepEqual(run(checking(), local([bad]), { settings: only }), [{ type: "send", session: "ra", key: ask, prompt: "verdict" }]);
-    const asked = { ...bad, turns: [...bad.turns, { key: ask, outcome: { kind: "malformed" } as const }] };
-    assert.deepEqual(started(run(checking(), local([asked]), { settings: only })), ["review"]);
+    const baseKey = bad.turns[0]!.key;
+    const ask1 = `${baseKey}/ask`;
+    const ask2 = `${baseKey}/ask/2`;
+    assert.deepEqual(run(checking(), local([bad]), { settings: only }), [{ type: "send", session: "ra", key: ask1, prompt: "verdict" }]);
+    const asked1 = { ...bad, turns: [...bad.turns, { key: ask1, outcome: { kind: "malformed" } as const }] };
+    assert.deepEqual(run(checking(), local([asked1]), { settings: only }), [{ type: "send", session: "ra", key: ask2, prompt: "verdict" }]);
+    const asked2 = { ...asked1, turns: [...asked1.turns, { key: ask2, outcome: { kind: "malformed" } as const }] };
+    assert.deepEqual(started(run(checking(), local([asked2]), { settings: only })), ["review"]);
     const second = worked("review/0/h1/first/a/1", { kind: "crashed" }, { id: "r2", role: "review" });
-    assert.equal(stopReason(run(checking(), local([asked, second]), { settings: only })), "no_verdict");
+    assert.equal(stopReason(run(checking(), local([asked2, second]), { settings: only })), "no_verdict");
   });
 
   test("全过就完成：先 PR 后 Issue 打标签，再交给人", () => {
@@ -542,6 +575,7 @@ describe("会话", () => {
         { id: "a", model: "p1/ra", account: "p1", fallback: { model: "p2/fa", account: "p2" } },
       ],
       retries: 1,
+      asks: 1,
     });
 
     // 1. 启动前主模型账号已在限额期，直接用备用模型启动，不挂 auto:quota
@@ -621,8 +655,8 @@ describe("会话", () => {
       fallbackReason: "quota",
     }]);
 
-    // 7. retries 为 0 时，主模型 malformed 仍先追问一次，追问仍无结论才切备用
-    const zeroRetry = settings({ ...withFallback, retries: 0 });
+    // 7. retries 为 0 时，主模型 malformed 仍先按 asks 追问，追问用完仍无结论才切备用
+    const zeroRetry = settings({ ...withFallback, retries: 0, asks: 1 });
     const malformed = worked("review/0/h1/first/a/0", { kind: "malformed" }, { id: "ra0", role: "review", reviewer: "a", head: "h1" });
     assert.deepEqual(run(checking(), local([malformed]), { settings: zeroRetry }), [
       { type: "send", session: "ra0", key: "issue:1/1/review/0/h1/first/a/0/ask", prompt: "verdict" },

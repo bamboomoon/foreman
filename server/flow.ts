@@ -356,8 +356,7 @@ class Decision {
       const primaryTried = this.attempts(base);
       const fallbackTried = this.attempts(fallbackBase);
       const primaryLast = primaryTried.at(-1);
-      const primaryAsk = primaryLast && this.key(`${base}/${primaryTried.length - 1}/ask`);
-      const primaryNeedsAsk = primaryLast?.outcome.kind === "malformed" && primaryAsk !== undefined && !primaryLast.session.turns.some((t) => t.key === primaryAsk);
+      const primaryNeedsAsk = primaryLast !== undefined && this.needsAsk(primaryLast);
       const primaryFailures = primaryTried.filter((a) => a.outcome.kind !== "paused").length;
       const primaryInQuota = (this.ctx.quota[agent.account] ?? 0) > this.ctx.now;
       const fallbackInQuota = fallback !== undefined && (this.ctx.quota[fallback.account] ?? 0) > this.ctx.now;
@@ -373,9 +372,8 @@ class Decision {
       const tried = useFallback ? fallbackTried : primaryTried;
       const last = tried.at(-1);
       const failures = tried.filter((a) => a.outcome.kind !== "paused").length;
-      const ask = last && this.key(`${activeBase}/${tried.length - 1}/ask`);
-      if (last?.outcome.kind === "malformed" && ask && !last.session.turns.some((t) => t.key === ask)) {
-        actions.push({ type: "send", session: last.session.id, key: ask, prompt: "verdict" });
+      if (last && this.needsAsk(last)) {
+        actions.push({ type: "send", session: last.session.id, key: last.nextAsk, prompt: "verdict" });
       } else if (failures > this.ctx.settings.retries) {
         return [append({ type: "stop", reason: "no_verdict" })];
       } else {
@@ -435,16 +433,26 @@ class Decision {
   }
 
   /** 同一件活的历次尝试，都已结束 */
-  private attempts(base: string): { session: Session; outcome: Outcome }[] {
-    const found: { session: Session; outcome: Outcome }[] = [];
+  private attempts(base: string): { session: Session; outcome: Outcome; asks: number; nextAsk: string }[] {
+    const found: { session: Session; outcome: Outcome; asks: number; nextAsk: string }[] = [];
     for (let n = 0; ; n++) {
       const key = this.key(`${base}/${n}`);
       const session = this.sessions.find((s) => s.turns.some((t) => t.key === key));
       if (!session) return found;
-      const asked = session.turns.find((t) => t.key === `${key}/ask`);
-      const turn = asked ?? session.turns.find((t) => t.key === key)!;
-      found.push({ session, outcome: turn.outcome ?? { kind: "crashed" } });
+      const asked = session.turns.filter((t) => t.key === `${key}/ask` || t.key.startsWith(`${key}/ask/`));
+      const turn = asked.at(-1) ?? session.turns.find((t) => t.key === key)!;
+      const asks = asked.length;
+      found.push({
+        session,
+        outcome: turn.outcome ?? { kind: "crashed" },
+        asks,
+        nextAsk: asks === 0 ? `${key}/ask` : `${key}/ask/${asks + 1}`,
+      });
     }
+  }
+
+  private needsAsk(attempt: { outcome: Outcome; asks: number }): boolean {
+    return attempt.outcome.kind === "malformed" && attempt.asks < this.ctx.settings.asks;
   }
 
   private outcomeOf(base: string): Outcome | undefined {
@@ -455,9 +463,16 @@ class Decision {
   private writer(base: string, prompt: Prompt, agent: Agent, continueOriginal: boolean): Turned {
     const tried = this.attempts(base);
     const last = tried.at(-1);
-    if (last && last.outcome.kind !== "crashed" && last.outcome.kind !== "paused") return last.outcome;
-    const failures = tried.filter((a) => a.outcome.kind === "crashed").length;
-    if (failures > this.ctx.settings.retries) return [append({ type: "stop", reason: "session_crashed" })];
+    if (last && last.outcome.kind !== "crashed" && last.outcome.kind !== "paused" && last.outcome.kind !== "malformed") {
+      return last.outcome;
+    }
+    if (last && this.needsAsk(last)) {
+      return [{ type: "send", session: last.session.id, key: last.nextAsk, prompt: "result" }];
+    }
+    const failures = tried.filter((a) => a.outcome.kind === "crashed" || a.outcome.kind === "malformed").length;
+    if (failures > this.ctx.settings.retries) {
+      return [append({ type: "stop", reason: last?.outcome.kind === "malformed" ? "no_result" : "session_crashed" })];
+    }
     if (last?.outcome.kind === "paused") {
       return [{ type: "send", session: last.session.id, key: this.key(`${base}/${tried.length}`), prompt }];
     }

@@ -98,6 +98,7 @@ Open **Needs attention** in the sidebar, read the question on the right, enter y
 
 - **Pause temporarily**: Open a running task owned by this machine and click **Pause** in the top-right header to stop all active sessions for that task and freeze its progress. Click **Resume** when you want Foreman to continue.
 - **Reviewer fallback and per-session quota resume**: Each reviewer supports an optional fallback model that automatically takes over when the primary model hits quota or fails after retries. For other quota-limited sessions, Foreman automatically sends "继续" after the parsed reset time plus a 2-minute buffer (skipped while paused), and shows the estimated resume time and a **续跑** button directly on each affected session in the timeline.
+- **Automatic follow-up on missing results**: When any dev, rework, or review session ends without a valid structured result (and without producing a PR or new commit), Foreman follows up in the same session up to 3 times by default (configurable in project settings) before counting it as a failed attempt and retrying with a fresh session.
 - **Stop permanently**: Use **Stop** (when a PR exists) or **Close** (before a PR exists) from the top-right menu. You can also close the issue or PR directly on GitHub, or remove the `auto:pr` label from the PR.
 
 ### Share work across multiple machines

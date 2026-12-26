@@ -10,7 +10,7 @@ import { progressOf } from "./journal.ts";
 import type { Action, FlowSettings, Local, Ref, Task, Time } from "./model.ts";
 import { currentClaim } from "./ownership.ts";
 import { Periodic } from "./periodic.ts";
-import { basePrompt, devPrompt, reviewPrompt, reworkPrompt, tidyPrompt, verdictPrompt, type PromptContext } from "./prompts.ts";
+import { basePrompt, devPrompt, resultPrompt, reviewPrompt, reworkPrompt, tidyPrompt, verdictPrompt, type PromptContext } from "./prompts.ts";
 import { plan } from "./scheduler.ts";
 import type { Observed, Sessions } from "./sessions/sessions.ts";
 
@@ -516,6 +516,7 @@ export class Engine {
       }
       case "tidy": return tidyPrompt(c);
       case "verdict": return verdictPrompt(head!);
+      case "result": return resultPrompt();
     }
   }
 

@@ -11,7 +11,7 @@ import type { Tool } from "./tools/tool.ts";
 
 const MINUTE = 60_000;
 
-export function flowSettings({ dev, reviewers, rework, requireCi, fixConflicts, fixAttempts, reviewInParallel, retries, archive, ciGraceMinutes }: Team): FlowSettings {
+export function flowSettings({ dev, reviewers, rework, requireCi, fixConflicts, fixAttempts, reviewInParallel, retries, asks, archive, ciGraceMinutes }: Team): FlowSettings {
   return {
     dev: agentOf(dev),
     requireCi,
@@ -24,6 +24,7 @@ export function flowSettings({ dev, reviewers, rework, requireCi, fixConflicts, 
       rows: rework.rows.map((r) => (r.session === "new" ? { session: "new", agent: agentOf(r.agent) } : r)),
     },
     retries,
+    asks,
     timeouts: {
       dev: dev.timeoutMinutes * MINUTE,
       rework: rework.timeoutMinutes * MINUTE,

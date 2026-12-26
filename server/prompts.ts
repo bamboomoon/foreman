@@ -84,7 +84,11 @@ export function reviewPrompt(c: PromptContext, o: { head: string; recheck: boole
 }
 
 export function verdictPrompt(head: string): string {
-  return `你上一条回复读不出审核结论。不用重新审核，把意见和结论按格式再发一次。\n\n${verdictFormat(head)}`;
+  return `你上一轮没有按格式给出审核结论，可能中途被中断了。如果还没审完，在当前进度上继续完成；如果已经审完，把意见和结论按格式再发一次。\n\n${verdictFormat(head)}`;
+}
+
+export function resultPrompt(): string {
+  return `你上一轮没有按格式给出结果，可能中途被中断了。请检查当前进度：如果还没做完，接着完成并提交推送（开发任务请确认已创建 PR）；如果已经做完或卡住了，直接按格式回复说明和结果。\n\n${WRITER_RESULT}`;
 }
 
 export function tidyPrompt(c: PromptContext): string {

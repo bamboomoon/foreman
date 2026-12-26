@@ -25,7 +25,7 @@ const jobs = [
 const agent = { model: "claude/opus", thinking: "high" };
 let team = {
   paused: false, trunk: "main", dev: { ...agent, timeoutMinutes: 60 }, requireCi: true, ciGraceMinutes: 30, fixConflicts: true, fixAttempts: 5, reviewers: [{ id: "a", model: "gone/x", timeoutMinutes: 60 }], reviewInParallel: true,
-  rework: { enabled: true, rows: [{ session: "original" }, { session: "new", agent }], timeoutMinutes: 60 }, retries: 1, archive: true,
+  rework: { enabled: true, rows: [{ session: "original" }, { session: "new", agent }], timeoutMinutes: 60 }, retries: 1, asks: 3, archive: true,
   jobs: [{ id: "qa", name: "每日 QA", enabled: true, days: job.days, time: "03:00", timezone: job.timezone, skipUnchanged: true, prompt: "巡检 {{repo}}", timeoutMinutes: 60, issue: 21, since: 1, ...agent }],
 };
 let settings = { tool: "alma", notify: true, machine: { name: "一号机", total: 2, paused: false, projects: [{ repo: "o/web", dir: "/code/web", issue: 9, jobs: true, mode: "on" }] } };

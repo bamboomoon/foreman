@@ -197,8 +197,10 @@ export interface FlowSettings {
   rework: { enabled: boolean; rows: ReworkRow[] };
   /** CI 失败和冲突连续几次没修好就停下 */
   fixAttempts: number;
-  /** 会话崩溃或审核没有结论时，再试几次 */
+  /** 会话崩溃或追问后仍没有结论时，新开会话再试几次 */
   retries: number;
+  /** 会话正常结束却没按格式给出结果时，在原会话里最多追问几次 */
+  asks: number;
   /** 多久没有新活动算卡死；reviewers 按审核者的名字 */
   timeouts: { dev: Time; rework: Time; reviewers: Record<string, Time> };
   /** 要求 CI 却一直没有出现，等多久 */
@@ -215,7 +217,7 @@ export interface Limits {
 
 // ---- 动作：按顺序执行，前一个失败就不再往下 ----
 
-export type Prompt = "base" | "dev" | "rework" | "review" | "recheck" | "tidy" | "verdict";
+export type Prompt = "base" | "dev" | "rework" | "review" | "recheck" | "tidy" | "verdict" | "result";
 
 export type Action =
   | { type: "label"; target: "issue" | "pr"; add: Label[]; remove: Label[] }

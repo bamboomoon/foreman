@@ -82,7 +82,7 @@ function outcomeOf(t: Transcript, entries: Entry[], last: boolean): Outcome {
   const stopped = t.stopRequestedAt !== undefined && t.stopRequestedAt >= entries[0]!.at;
   const paused = t.pausedAt !== undefined && t.pausedAt >= entries[0]!.at;
   if (end.type !== "reply" || (last && (t.error !== undefined || stopped))) return { kind: last && paused ? "paused" : "crashed" };
-  return { kind: t.role === "review" ? "malformed" : "finished" };
+  return { kind: "malformed" };
 }
 
 /** 指向本机文件的链接，发到平台上打不开，还会带出本机路径 */

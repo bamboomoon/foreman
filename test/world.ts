@@ -29,6 +29,7 @@ export function settings(over: Partial<FlowSettings> = {}): FlowSettings {
     },
     fixAttempts: 5,
     retries: 1,
+    asks: 3,
     timeouts: { dev: 60 * MINUTE, rework: 45 * MINUTE, reviewers: { a: 60 * MINUTE, b: 30 * MINUTE } },
     ciGrace: 30 * MINUTE,
     archive: true,
@@ -310,6 +311,11 @@ export class World {
       case "send": {
         const s = m.sessions.find((x) => x.id === a.session)!;
         if (s.turns.some((t) => t.key === a.key)) break;
+        if (a.prompt === "verdict" || a.prompt === "result") {
+          const baseKey = a.key.replace(/\/ask(?:\/\d+)?$/, "");
+          const asked = s.turns.filter((t) => t.key === `${baseKey}/ask` || t.key.startsWith(`${baseKey}/ask/`)).length;
+          this.check(asked < this.settings.asks, `${m.id} ${ref} ${baseKey} 追问超过上限 ${this.settings.asks}`);
+        }
         this.launch(m, truth, read, s.role, a.key);
         s.turns.push({ key: a.key });
         this.resumeSession(s);
@@ -471,7 +477,8 @@ export class World {
       if (ws && r > 0.3) ws.base = "ready";
       return this.endSession(s, { kind: "finished" });
     }
-    if (r < 0.2) return this.endSession(s, { kind: "question" });
+    if (r < 0.17) return this.endSession(s, { kind: "malformed" });
+    if (r < 0.22) return this.endSession(s, { kind: "question" });
     if (r < 0.3) return this.endSession(s, { kind: "declined" });
     if (r < 0.34) return this.endSession(s, { kind: "finished" });
     if (r < 0.4 || !m.online) {
