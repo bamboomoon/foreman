@@ -121,8 +121,8 @@ const herdrTaskResultSchema = z.object({
 type HerdrChat = z.infer<typeof herdrChatSchema>;
 type HerdrItem = z.infer<typeof herdrItemSchema>;
 
-const ID_TAG_HEAD = /^<!-- foreman:id=([^\s>]+) -->(?:\r?\n|$)/;
-const ID_TAG_TAIL = /(?:^|\r?\n)<!-- foreman:id=([^\s>]+) -->\s*$/;
+const ID_TAG_HEAD = /^(?:\s*<pasted_content\b[^>]*>\r?\n?)?<!-- foreman:id=([^\s>]+) -->(?:\r?\n|$)/;
+const ID_TAG_TAIL = /(?:^|\r?\n)<!-- foreman:id=([^\s>]+) -->(?:\r?\n?<\/pasted_content\b[^>]*>)?\s*$/;
 const DEFAULT_TAB = /^Tab \d+$/;
 const TRUST_PROMPT = /(trust this (?:folder|repository|project)|do you trust)/i;
 
