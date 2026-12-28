@@ -2,25 +2,12 @@
  * Alma 的本机接口。它没有公开说明，用的是它自己界面所用的那些，2026-12-25 在 0.4.3047 上实测。
  * 一个工作树是一个工作区（workspace），一个会话是一个线程（thread）。
  */
-import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync } from "node:fs";
-import { basename, join } from "node:path";
 import { z } from "zod";
 import type { Provider } from "../../shared/models.ts";
-import { Git } from "../git.ts";
 import type { Agent, Time } from "../model.ts";
 import type { Entry } from "../sessions/transcript.ts";
+import { AlmaClient, REQUEST_TIMEOUT } from "./alma-worktrees.ts";
 import type { Place, PlaceRequest, Tool, ToolSession } from "./tool.ts";
-
-const workspaceSchema = z.object({
-  id: z.string(),
-  path: z.string(),
-  isWorktree: z.boolean(),
-  parentWorkspaceId: z.string().nullable(),
-  worktreeBranch: z.string().nullable(),
-  remoteHostId: z.string().nullable(),
-  archivedAt: z.string().nullable(),
-});
 const threadSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -55,13 +42,11 @@ const messageSchema = z.object({
 const modelsSchema = z.object({
   data: z.array(z.object({ providerId: z.string(), providerName: z.string().nullish(), id: z.string(), name: z.string().nullish(), capabilities: z.looseObject({ reasoningLevels: z.array(z.string()).nullish() }).nullish() })),
 });
-type Workspace = z.infer<typeof workspaceSchema>;
 type Thread = z.infer<typeof threadSchema>;
 type Message = z.infer<typeof messageSchema>;
 
 /** 正常说完；被停掉、断掉的没有这个值 */
 const NORMAL_END = new Set(["end_turn", "stop"]);
-const REQUEST_TIMEOUT = 60_000;
 /** Alma 的 ACP 提供方带 -acp 后缀，对外统一成 Foreman 默认设置里的名字 */
 const PROVIDER_ALIASES: Record<string, string> = { "antigravity-acp": "antigravity" };
 const publicProvider = (id: string) => PROVIDER_ALIASES[id] ?? id;
@@ -81,13 +66,11 @@ export interface AlmaOptions {
 }
 
 export class AlmaTool implements Tool {
-  private readonly url: string;
-  private readonly worktrees: string;
+  private readonly alma: AlmaClient;
   private readonly confirmMs: number;
 
   constructor({ url, worktrees, confirmMs = 30_000 }: AlmaOptions) {
-    this.url = url;
-    this.worktrees = worktrees;
+    this.alma = new AlmaClient(url, worktrees);
     this.confirmMs = confirmMs;
   }
 
@@ -111,55 +94,16 @@ export class AlmaTool implements Tool {
 
   // ---- 工作区 ----
 
-  async places(): Promise<Place[]> {
-    return (await this.workspaces()).filter((w) => w.isWorktree).map((w) => ({ id: w.id, dir: w.path }));
+  places(): Promise<Place[]> {
+    return this.alma.places();
   }
 
-  async open({ repoDir, branch, from, title }: PlaceRequest): Promise<Place> {
-    // Alma 按字面比较路径，软链接的两种写法会登记两次
-    const repo = realpathSync(repoDir);
-    const project = await this.project(repo);
-    // 不同位置的仓库可能同名
-    const root = join(this.worktrees, `${basename(repo)}-${createHash("sha256").update(repo).digest("hex").slice(0, 6)}`);
-    mkdirSync(root, { recursive: true });
-    const path = join(realpathSync(root), branch.replace(/[^\w.-]+/g, "-"));
-    const known = (await this.workspaces()).find((w) => w.path === path && w.parentWorkspaceId === project.id);
-    if (known) return { id: known.id, dir: known.path };
-
-    const trees = z.object({ worktrees: z.array(z.object({ path: z.string() })) }).parse(await this.request("GET", `/api/workspaces/${project.id}/git/worktrees`));
-    // 目录建好了却没登记上：上次建到一半
-    const built = trees.worktrees.some((t) => t.path === path);
-    // 不能告诉 Alma 从哪个提交开始，它总是用主目录当前的提交，所以先建好分支
-    if (!built) await new Git(repo).ensureBranch(branch, from);
-    // runSetup 会等依赖装完才答复，可能要很多分钟，留给会话自己装
-    const body = built ? { existingPath: path } : { branch, path, createBranch: false, runSetup: false };
-    const { workspace } = z.object({ workspace: workspaceSchema }).parse(await this.request("POST", `/api/workspaces/${project.id}/git/worktrees`, body));
-    await this.request("PUT", `/api/workspaces/${workspace.id}`, { name: title });
-    return { id: workspace.id, dir: workspace.path };
+  open(request: PlaceRequest): Promise<Place> {
+    return this.alma.open(request);
   }
 
   async archive(place: string): Promise<void> {
-    const workspace = (await this.workspaces()).find((w) => w.id === place);
-    if (!workspace) return;
-    // 只用不强制的删除。另一个 worktree/cleanup 接口会强删，不能用
-    await this.request("DELETE", `/api/workspaces/${workspace.parentWorkspaceId}/git/worktrees`, { worktreePath: workspace.path, force: false });
-  }
-
-  private async workspaces(): Promise<Workspace[]> {
-    const all = z.array(workspaceSchema).parse(await this.request("GET", "/api/workspaces?includeWorktrees=true"));
-    return all.filter((w) => !w.remoteHostId && !w.archivedAt);
-  }
-
-  private async project(repo: string): Promise<Workspace> {
-    const same = (path: string) => {
-      try {
-        return realpathSync(path) === repo;
-      } catch {
-        return false;
-      }
-    };
-    const existing = (await this.workspaces()).find((w) => !w.isWorktree && same(w.path));
-    return existing ?? workspaceSchema.parse(await this.request("POST", "/api/workspaces", { path: repo, name: basename(repo) }));
+    await this.alma.archive(place);
   }
 
   // ---- 会话 ----
@@ -256,28 +200,13 @@ export class AlmaTool implements Tool {
 
   // ---- 通信 ----
 
-  private async request(method: string, path: string, body?: object): Promise<unknown> {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT);
-    try {
-      const response = await fetch(this.url + path, {
-        method,
-        signal: abort.signal,
-        ...(body && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-      });
-      const text = await response.text();
-      if (!response.ok) throw new Error(`Alma ${method} ${path} 失败（${response.status}）：${text.slice(0, 300)}`);
-      return JSON.parse(text) as unknown;
-    } catch (error) {
-      throw abort.signal.aborted ? new Error(`Alma ${method} ${path} 太久没有答复`) : error;
-    } finally {
-      clearTimeout(timer);
-    }
+  private request(method: string, path: string, body?: object): Promise<unknown> {
+    return this.alma.request(method, path, body);
   }
 
   /** 这两种操作只有 WebSocket 接口，没有答复，所以反复查到生效为止 */
   private async command(message: object, done: () => Promise<boolean>, failure: string): Promise<void> {
-    const socket = new WebSocket(`${this.url.replace(/^http/, "ws")}/ws/threads`);
+    const socket = new WebSocket(`${this.alma.url.replace(/^http/, "ws")}/ws/threads`);
     let refused: string | undefined;
     try {
       await new Promise<void>((resolve, reject) => {

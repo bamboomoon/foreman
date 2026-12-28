@@ -345,7 +345,7 @@ export class Desktop implements Handlers {
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function toolUrl(kind: DesktopSettings["tool"]): string {
-  if (kind === "alma") return `http://127.0.0.1:${process.env["ALMA_PORT"] ?? 23001}`;
+  if (kind === "alma" || kind === "alma-herdr") return `http://127.0.0.1:${process.env["ALMA_PORT"] ?? 23001}`;
   const { listen } = JSON.parse(readFileSync(join(process.env["PASEO_HOME"] ?? join(homedir(), ".paseo"), "paseo.pid"), "utf8")) as { listen: string | null };
   if (!listen) throw new Error("Paseo 还没开始监听");
   return `ws://${listen.replace(/^(0\.0\.0\.0|\[::\])/, "127.0.0.1")}/ws`;

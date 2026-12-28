@@ -6,7 +6,7 @@ import { machineSchema, type ProjectEntry, type Team } from "./settings.ts";
 
 export const desktopSchema = z.object({
   /** 会话开在哪个编程工具里 */
-  tool: z.enum(["alma", "paseo"]).default("alma"),
+  tool: z.enum(["alma", "alma-herdr", "paseo"]).default("alma"),
   notify: z.boolean().default(true),
   machine: machineSchema.default(() => machineSchema.parse({})),
 });

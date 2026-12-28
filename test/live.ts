@@ -15,7 +15,7 @@ import type { Observed } from "../server/sessions/sessions.ts";
 import { connect } from "../server/tools/connect.ts";
 
 const [address, model, thinking] = process.argv.slice(2);
-if (!address || !model) throw new Error("用法：node test/live.ts <paseo 或 alma>=<地址> <提供方/模型> [思考档位]");
+if (!address || !model) throw new Error("用法：node test/live.ts <paseo、alma 或 alma-herdr>=<地址> <提供方/模型> [思考档位]");
 
 const root = mkdtempSync(join(tmpdir(), "foreman-live-"));
 const git = (dir: string, ...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

@@ -2,7 +2,7 @@ import type { Card, Column, Command } from "../shared/board.ts";
 import { timeText } from "../shared/format.ts";
 
 export const GROUPS: Record<Column, string> = { attention: "待你处理", working: "进行中", queued: "排队", done: "可以合并" };
-export const TOOLS = { alma: "Alma", paseo: "Paseo" };
+export const TOOLS = { alma: "Alma", "alma-herdr": "Alma Herdr", paseo: "Paseo" };
 export const idOf = (card: Pick<Card, "repo" | "ref">) => `${card.repo} ${card.ref}`;
 /** 同一个人名下的仓库多，只显示后半截 */
 export const shortName = (repo: string) => repo.split("/")[1]!;
