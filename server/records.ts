@@ -38,8 +38,8 @@ const schema = z.object({
   scanned: z.array(z.string()),
   places: z.array(place),
   sessions: z.record(z.string(), session),
-  /** 派过的活，按消息编号记；派之前就写 */
-  sent: z.record(z.string(), z.object({ account: z.string().optional(), fallback: z.enum(["quota", "failed"]).optional() })),
+  /** 派过的活，按消息编号记；派之前就写，确认发出后补记会话编号 */
+  sent: z.record(z.string(), z.object({ account: z.string().optional(), fallback: z.enum(["quota", "failed"]).optional(), session: z.string().optional() })),
   /** 单独暂停的单子，按 `${repo}/${ref}` 记下当时的认领轮次 */
   paused: z.record(z.string(), z.number()).default({}),
   /** 人手动清除过的账号限额冷却时间，忽略早于该时间的旧限额报错 */

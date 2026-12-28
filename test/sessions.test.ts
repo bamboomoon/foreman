@@ -183,6 +183,26 @@ describe("本机会话", () => {
     assert.equal(tool.get("s1").log.filter((e) => e.type === "message").length, 2);
   });
 
+  it("工具记录读不回消息编号时，阻止对同一个 key 重复启动或重复发送", async () => {
+    const s = await begun();
+    // 模拟工具没保留程序消息编号（只剩下工具自己的消息 id）
+    tool.get("s1").log[0] = { at: Date.now(), type: "message", id: "tool-uuid-1" };
+    await assert.rejects(sessions().start(snapshot(), dev()), /阻止重复启动/);
+    assert.equal(tool.list.length, 1);
+
+    tool.reply("s1", "好");
+    await s.send(snapshot(), "s1", "issue:1/1/rework/0/0/0", "改");
+    const lastIdx = tool.get("s1").log.length - 1;
+    tool.get("s1").log[lastIdx] = { at: Date.now(), type: "message", id: "tool-uuid-2" };
+    await assert.rejects(sessions().send(snapshot(), "s1", "issue:1/1/rework/0/0/0", "改"), /阻止重复发送/);
+    assert.equal(tool.get("s1").log.filter((e) => e.type === "message").length, 2);
+
+    // 原会话已不在工具里（如切工具或被删除）时，允许重新启动
+    tool.list.splice(0, 1);
+    await sessions().start(snapshot(), dev());
+    assert.equal(tool.list.length, 1);
+  });
+
   it("本机记录丢了，能认回工作区和会话，人开的不碰", async () => {
     await begun();
     const [place] = tool.open_;

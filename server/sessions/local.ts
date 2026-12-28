@@ -267,26 +267,46 @@ export class LocalSessions implements Sessions {
 
   private async launch(place: Place, { key, agent, title, text, fallbackReason }: Pick<Launch, "key" | "agent" | "title" | "text" | "fallbackReason">): Promise<void> {
     const id = this.prefix + key;
-    // 上次派到一半：可能已经开出来了，只是没等到答复
-    const started = this.records.data.sent[id] && (await this.sessionWith(place, id));
+    const prev = this.records.data.sent[id];
+    let started: string | undefined;
+    if (prev) {
+      // 上次派到一半：可能已经开出来了，只是没等到答复
+      const existing = await this.tool.sessions(place.id);
+      for (const s of existing) {
+        if (has(await this.tool.entries(s.id), id)) {
+          started = s.id;
+          break;
+        }
+      }
+      if (started === undefined) {
+        const ghost = existing.find((s) => s.id === prev.session || this.records.session(s.id).key === key);
+        if (ghost) throw new Error(`会话 ${ghost.id} 已经为 ${key} 启动过，但会话记录里读不到消息编号，已阻止重复启动`);
+      }
+    }
     this.records.data.sent[id] = { account: agent.account, ...(fallbackReason !== undefined && { fallback: fallbackReason }) };
     this.records.save();
     const session = started ?? (await this.tool.start(place.id, { id, agent, title, text }));
+    this.records.data.sent[id] = { ...this.records.data.sent[id], session };
     this.records.setSession(session, { key });
   }
 
-  private async sessionWith(place: Place, id: string): Promise<string | undefined> {
-    for (const session of await this.tool.sessions(place.id)) if (has(await this.tool.entries(session.id), id)) return session.id;
-    return undefined;
+  private async dispatch(session: string, key: string, text: string): Promise<void> {
+    const id = this.prefix + key;
+    const prev = this.records.data.sent[id];
+    if (prev) {
+      if (has(await this.tool.entries(session), id)) return;
+      if (prev.session === session) throw new Error(`会话 ${session} 已经发送过 ${key}，但会话记录里读不到消息编号，已阻止重复发送`);
+    }
+    this.records.data.sent[id] = {};
+    this.records.save();
+    await this.tool.send(session, id, text);
+    this.records.data.sent[id] = { ...this.records.data.sent[id], session };
+    this.records.save();
   }
 
   async send(snapshot: Snapshot, session: string, key: string, text: string): Promise<void> {
     await this.synced(snapshot);
-    const id = this.prefix + key;
-    if (this.records.data.sent[id] && has(await this.tool.entries(session), id)) return;
-    this.records.data.sent[id] = {};
-    this.records.save();
-    await this.tool.send(session, id, text);
+    await this.dispatch(session, key, text);
   }
 
   async resume(session: string): Promise<void> {
@@ -359,11 +379,7 @@ export class LocalSessions implements Sessions {
   }
 
   async sendRun(session: string, key: string, text: string): Promise<void> {
-    const id = this.prefix + key;
-    if (this.records.data.sent[id] && has(await this.tool.entries(session), id)) return;
-    this.records.data.sent[id] = {};
-    this.records.save();
-    await this.tool.send(session, id, text);
+    await this.dispatch(session, key, text);
   }
 
   async settleRun({ mark, workspaceId, session, clean }: LocalRun, options?: { keep?: boolean }): Promise<void> {
