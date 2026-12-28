@@ -12,7 +12,8 @@ export function duration(ms: number): string {
   if (minutes < 60) return `${minutes} 分钟`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return minutes % 60 ? `${hours} 小时 ${minutes % 60} 分` : `${hours} 小时`;
-  return `${Math.floor(hours / 24)} 天`;
+  const days = Math.floor(hours / 24);
+  return days < 7 && hours % 24 ? `${days} 天 ${hours % 24} 小时` : `${days} 天`;
 }
 
 export function timeText({ column, since, until }: Pick<Card, "column" | "since" | "until">, now: number): string {
