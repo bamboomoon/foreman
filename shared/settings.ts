@@ -102,19 +102,32 @@ const project = z.object({
   mode: z.enum(["off", "dry", "on"]).default("off"),
 });
 
-/** 本机设置：只管这台机器 */
-export const machineSchema = z
+export const pauseModeSchema = z.enum(["off", "drain", "all"]);
+export type PauseMode = z.output<typeof pauseModeSchema>;
+
+const machineBase = z
   .object({
     /** 便于辨认的机器名，不填用主机名 */
     name: z.string().default(""),
     /** 本机合计上限，null 表示不限 */
     total: z.number().int().positive().nullable().default(2),
-    paused: z.boolean().default(false),
+    pause: pauseModeSchema.default("off"),
     projects: z.array(project).default([]),
   })
   .refine((m) => new Set(m.projects.map((p) => p.repo.toLowerCase())).size === m.projects.length, "同一个仓库只能加一次")
   .refine((m) => m.total !== null || m.projects.every((p) => p.limit !== undefined), "本机合计上限和项目上限至少填一个")
   .refine((m) => m.projects.every((p) => p.mode !== "on" || p.issue !== undefined), "启用前要先有设置 Issue");
+
+/** 本机设置：只管这台机器 */
+export const machineSchema = z.preprocess((raw) => {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if (obj["pause"] === undefined && typeof obj["paused"] === "boolean") {
+      return { ...obj, pause: obj["paused"] ? "all" : "off" };
+    }
+  }
+  return raw;
+}, machineBase);
 
 export type Machine = z.output<typeof machineSchema>;
 export type ProjectEntry = Machine["projects"][number];

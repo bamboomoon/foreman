@@ -213,6 +213,10 @@ export type ReworkRow = { session: "original" } | { session: "new"; agent: Agent
 export interface Limits {
   total?: number;
   perProject: Record<string, number | undefined>;
+  /** 不接新单（本机排空或暂停时）：不分配新名额，也不认领新单 */
+  paused?: boolean;
+  /** 已暂停的项目：不分配新名额，也不认领这些项目的新单 */
+  pausedProjects?: ReadonlySet<string>;
 }
 
 // ---- 动作：按顺序执行，前一个失败就不再往下 ----

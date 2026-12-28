@@ -60,6 +60,7 @@ interface Machine {
   id: string;
   up: boolean;
   online: boolean;
+  draining: boolean;
   sessions: SimSession[];
   workspaces: Map<string, NonNullable<Local["workspace"]>>;
   /** 单独暂停的单子：ref -> 认领轮次 */
@@ -110,7 +111,7 @@ export class World {
     this.limits = o.limits ?? { total: 2, perProject: {} };
     this.core = o.core ?? core;
     this.machines = Array.from({ length: o.machines }, (_, i) => ({
-      id: `m${i}`, up: true, online: true, sessions: [], workspaces: new Map(), paused: new Map(),
+      id: `m${i}`, up: true, online: true, draining: false, sessions: [], workspaces: new Map(), paused: new Map(),
     }));
   }
 
@@ -194,7 +195,8 @@ export class World {
 
   *tick(m: Machine): Generator<void> {
     const tasks = [...this.truths.values()].map((t) => this.facts(t));
-    const { grants, claims } = this.core.plan(tasks, m.id, this.limits);
+    const { grants, claims } = this.core.plan(tasks, m.id, { ...this.limits, ...(m.draining && { paused: true }) });
+    this.check(!m.draining || (!claims.length && !grants.length), `${m.id} 处于不接新单模式，却认领了新单或分配了继续名额`);
     yield;
     for (const { ref, offer } of claims) {
       const { task } = this.truths.get(ref)!;
@@ -593,13 +595,13 @@ export class World {
     else if (r < 0.77 && pr) this.closePr(truth, "closed");
     else if (r < 0.79 && issue) this.closeIssue(truth);
     else if (r < 0.87) this.meddle(truth);
-    else if (r < 0.93) {
+    else if (r < 0.92) {
       const s = this.pick(this.machines.flatMap((m) => m.sessions).filter((x) => x.ref === task.ref && x.role === "writer" && x.state === "ended"));
       if (s) {
         s.humanAt = s.lastActivityAt = this.now;
         this.count("human-session");
       }
-    } else if (r < 0.96) {
+    } else if (r < 0.95) {
       const owner = this.owner(task);
       const m = owner ? this.machines.find((x) => x.id === owner) : undefined;
       if (m && !this.closedSinceClaim(task)) {
@@ -612,6 +614,11 @@ export class World {
           this.count("task-pause");
         }
       }
+    } else if (r < 0.975) {
+      const m = this.pick(this.machines)!;
+      m.draining = !m.draining;
+      this.note(`${m.id} ${m.draining ? "开启不接新单" : "恢复接新单"}`);
+      this.count(m.draining ? "drain-on" : "drain-off");
     } else if (issue && !issue.open) {
       issue.open = true;
       truth.voidDone = false;
@@ -669,6 +676,7 @@ export class World {
   settle(rounds = 400): void {
     for (const m of this.machines) {
       m.up = m.online = true;
+      m.draining = false;
       m.paused.clear();
       delete m.tick;
     }

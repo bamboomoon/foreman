@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { Desktop } from "../server/desktop.ts";
 import type { Card } from "../shared/board.ts";
 import { API, type Api, type Reply } from "../shared/desktop.ts";
+import type { PauseMode } from "../shared/settings.ts";
 
 const MAC = process.platform === "darwin";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -137,13 +138,29 @@ async function changed(): Promise<void> {
     if (known && settings.notify) for (const card of waiting) if (!known.has(keyOf(card))) notify(card);
     known = new Set(waiting.map(keyOf));
   }
-  const { paused } = settings.machine;
+  const { pause } = settings.machine;
+  const setPause = (next: PauseMode) => () =>
+    void host.saveSettings({ ...settings, machine: { ...settings.machine, pause: next } }).catch((e: unknown) => dialog.showErrorBox("没保存成功", String(e)));
+  const pauseItems: MenuItemConstructorOptions[] = pause === "off"
+    ? [
+      { label: "暂停（不接新单）", click: setPause("drain") },
+      { label: "全部暂停", click: setPause("all") },
+    ]
+    : pause === "drain"
+      ? [
+        { label: "恢复本机（当前不接新单）", click: setPause("off") },
+        { label: "切换为全部暂停", click: setPause("all") },
+      ]
+      : [
+        { label: "恢复本机（当前已暂停）", click: setPause("off") },
+        { label: "切换为不接新单", click: setPause("drain") },
+      ];
   const items: MenuItemConstructorOptions[] = [
     { label: tool.error !== undefined ? "编程工具没连上" : waiting.length ? `${waiting.length} 张待你处理` : "没有要你处理的", enabled: false },
     ...waiting.slice(0, 10).map((c): MenuItemConstructorOptions => ({ label: `#${c.number} ${c.title}`.slice(0, 60), click: () => show({ repo: c.repo, ref: c.ref }) })),
     { type: "separator" },
     { label: "打开 Foreman", click: () => show() },
-    { label: paused ? "恢复本机" : "暂停本机", click: () => void host.saveSettings({ ...settings, machine: { ...settings.machine, paused: !paused } }).catch((e: unknown) => dialog.showErrorBox("没保存成功", String(e))) },
+    ...pauseItems,
     { type: "separator" },
     { label: "退出", click: () => app.quit() },
   ];

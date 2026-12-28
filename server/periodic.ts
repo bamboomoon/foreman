@@ -1,7 +1,7 @@
 /** 定时任务：到点抢、开会话、记结果。每个任务的事实都在它的记录 Issue 和本机的 Paseo 里。 */
 import type { JobCard } from "../shared/board.ts";
 import { fillJob, jobRules, latestSlot, nextSlot, type Schedule } from "../shared/jobs.ts";
-import type { Job } from "../shared/settings.ts";
+import type { Job, PauseMode } from "../shared/settings.ts";
 import type { Forge, RunClaim } from "./forge/forge.ts";
 import { marker, readMarker } from "./forge/markers.ts";
 import type { Agent, FlowSettings, Time } from "./model.ts";
@@ -44,8 +44,8 @@ export interface PeriodicProject {
 
 export interface PeriodicContext {
   machine: { id: string; name: string };
-  /** 本机暂停：不启动新的 */
-  paused: boolean;
+  /** 本机暂停状态：drain/all 不启动新的，all 同时暂停进行中的自动续跑和追问 */
+  pause: PauseMode;
 }
 
 const KEEP_RUNS = 10;
@@ -257,7 +257,7 @@ export class Periodic {
     const { forge, joinJobs } = project;
     const { issue } = job;
     const slot = this.due(project, job);
-    if (slot === undefined || issue === undefined || ctx.paused || !joinJobs) return false;
+    if (slot === undefined || issue === undefined || ctx.pause !== "off" || !joinJobs) return false;
     const settle = () => { this.settled.set(keyOf(project, job), slot); return false; };
     // 等额度的不再等，换成新的一次；还在跑的等它跑完
     for (const run of own) {
@@ -334,7 +334,7 @@ export class Periodic {
     }
     if (session.state === "quota") {
       await this.update(forge, ctx, run, "quota");
-      if (!ctx.paused && session.quotaUntil !== undefined && now >= session.quotaUntil + QUOTA_RESUME_BUFFER) {
+      if (ctx.pause !== "all" && session.quotaUntil !== undefined && now >= session.quotaUntil + QUOTA_RESUME_BUFFER) {
         await sessions.resume(session.id);
         this.say(project, mark.name, "额度恢复时间已到，发送继续");
       }
@@ -363,13 +363,13 @@ export class Periodic {
     const maxRetries = project.settings?.retries ?? 1;
     if (session.stopRequestedAt === undefined && sessions.sendRun) {
       if (kind === "malformed" && asksUsed < maxAsks) {
-        if (ctx.paused) return { done: false, phase: "本机已暂停，等待自动追问" };
+        if (ctx.pause === "all") return { done: false, phase: "本机已暂停，等待自动追问" };
         await sessions.sendRun(session.id, `${baseKey}/ask/${asksUsed + 1}`, resultPrompt());
         this.say(project, mark.name, `没有按格式给出结果，第 ${asksUsed + 1}/${maxAsks} 次自动追问`);
         return { done: false, phase: `自动追问第 ${asksUsed + 1} 次` };
       }
       if (kind === "crashed" && retriesUsed < maxRetries) {
-        if (ctx.paused) return { done: false, phase: "本机已暂停，等待自动续跑" };
+        if (ctx.pause === "all") return { done: false, phase: "本机已暂停，等待自动续跑" };
         await sessions.sendRun(session.id, `${baseKey}/retry/${retriesUsed + 1}`, retryRunPrompt());
         this.say(project, mark.name, `异常中断，第 ${retriesUsed + 1}/${maxRetries} 次自动续跑`);
         return { done: false, phase: `自动续跑第 ${retriesUsed + 1} 次` };

@@ -30,10 +30,23 @@ function forge(bodies: Record<number, string>, over: Partial<Forge> = {}): Forge
 describe("本机设置", () => {
   const project = { repo: "o/r", dir: "/x" };
   const ok = (machine: unknown) => machineSchema.safeParse(machine).success;
-  it("默认合计 2 张单，新项目是停用的", () => {
+  it("默认合计 2 张单，新项目是停用的，默认运行中", () => {
     const machine = machineSchema.parse({ projects: [project] });
     assert.equal(machine.total, 2);
+    assert.equal(machine.pause, "off");
     assert.equal(machine.projects[0]!.mode, "off");
+  });
+  it("本机暂停模式支持 off/drain/all，并兼容旧配置 paused 布尔字段", () => {
+    assert.equal(machineSchema.parse({ pause: "drain" }).pause, "drain");
+    assert.equal(machineSchema.parse({ pause: "all" }).pause, "all");
+    const migratedTrue = machineSchema.parse({ paused: true });
+    assert.equal(migratedTrue.pause, "all");
+    assert.deepEqual(machineSchema.parse(migratedTrue), migratedTrue);
+    const migratedFalse = machineSchema.parse({ paused: false });
+    assert.equal(migratedFalse.pause, "off");
+    assert.deepEqual(machineSchema.parse(migratedFalse), migratedFalse);
+    assert.equal(machineSchema.parse({ pause: "drain", paused: true }).pause, "drain");
+    assert.equal(ok({ pause: "invalid" }), false);
   });
   it("合计上限和项目上限至少填一个", () => {
     assert.equal(ok({ total: null, projects: [project] }), false);

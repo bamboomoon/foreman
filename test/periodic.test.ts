@@ -195,7 +195,7 @@ class Machine {
 
   async round(): Promise<void> {
     try {
-      await this.periodic.round(this.project, { machine: { id: this.id, name: this.id }, paused: false });
+      await this.periodic.round(this.project, { machine: { id: this.id, name: this.id }, pause: "off" });
     } catch (error) {
       if (!(error instanceof Crash)) throw error;
     }
@@ -261,18 +261,22 @@ test("定时任务限额到点自动续跑，暂停时不自动续跑", async ()
 
   // 未到恢复时间 + 缓冲：打 auto:quota 但不续跑
   now = quotaUntil + QUOTA_RESUME_BUFFER - 1;
-  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "off" });
   assert.equal(labels.has("auto:quota"), true);
   assert.deepEqual(resumed, []);
 
-  // 到点但本机暂停：不续跑
+  // 到点但本机全部暂停：不续跑
   now = quotaUntil + QUOTA_RESUME_BUFFER;
-  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: true });
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "all" });
   assert.deepEqual(resumed, []);
 
-  // 到点且未暂停：自动续跑
-  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  // 到点且不接新单模式：已在运行的定时任务照常自动续跑
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "drain" });
   assert.deepEqual(resumed, ["s1"]);
+
+  // 到点且未暂停：自动续跑
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "off" });
+  assert.deepEqual(resumed, ["s1", "s1"]);
 });
 
 test("定时任务支持无结论自动追问、异常中断自动续跑，并透传失败原因与阶段", async () => {
@@ -313,20 +317,20 @@ test("定时任务支持无结论自动追问、异常中断自动续跑，并�
   const project: PeriodicProject = { repo: "o/r", trunk: "main", dryRun: false, jobs: [job({ enabled: false })], joinJobs: true, settings: { retries: 1, asks: 1 }, forge, sessions };
   const periodic = new Periodic({ log: () => {}, now: () => now, wait: async () => {} });
 
-  // 暂停时不发续跑，也不提前判死
-  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: true });
+  // 全部暂停时不发续跑，也不提前判死
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "all" });
   assert.equal(sent.length, 0);
   assert.equal(settled.length, 0);
 
-  // 恢复后自动续跑第 1 次，卡片立即可见阶段与会话
-  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  // 不接新单模式下已在运行的任务照常自动续跑第 1 次，卡片立即可见阶段与会话
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "drain" });
   assert.deepEqual(sent.map((s) => s.key), [`${baseKey}/retry/1`]);
   let [card] = periodic.cards([project], now);
   assert.equal(card!.phase, "自动续跑第 1 次");
   assert.equal(card!.sessionId, "s1");
   assert.equal(card!.canRun, false);
 
-  // 续跑后结束但未按格式给结论 -> 触发第 1 次自动追问
+  // 续跑后结束但未按格式给结论 -> 不接新单模式下也照常触发第 1 次自动追问
   active = {
     ...active!,
     session: {
@@ -338,7 +342,7 @@ test("定时任务支持无结论自动追问、异常中断自动续跑，并�
       ],
     },
   };
-  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "drain" });
   assert.deepEqual(sent.map((s) => s.key), [`${baseKey}/retry/1`, `${baseKey}/ask/1`]);
   [card] = periodic.cards([project], now);
   assert.equal(card!.phase, "自动追问第 1 次");
@@ -356,7 +360,7 @@ test("定时任务支持无结论自动追问、异常中断自动续跑，并�
       ],
     },
   };
-  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "off" });
   assert.deepEqual(settled, [{ keep: true }]);
   assert.equal(labels.has("auto:failed"), true);
   [card] = periodic.cards([project], now);
@@ -365,6 +369,32 @@ test("定时任务支持无结论自动追问、异常中断自动续跑，并�
   assert.equal(card!.workspaceId, "w1");
   assert.equal(card!.sessionId, "s1");
   assert.equal(card!.canRun, true);
+});
+
+test("不接新单（drain）模式下到点不启动新的定时任务", async () => {
+  const now = START + 3 * HOUR;
+  let claimed = 0;
+  let started = 0;
+  const body = renderRecord(job(), { runs: [] });
+  const forge = {
+    issueBody: async () => body,
+    setIssueBody: async () => {},
+    label: async () => {},
+    runClaims: async () => [],
+    claimRun: async () => { claimed++; },
+    dropRunClaims: async () => {},
+  } as unknown as Forge;
+  const sessions = {
+    trunkHead: async () => "head",
+    runs: async () => [],
+    startRun: async () => { started++; },
+    settleRun: async () => {},
+  } as unknown as Sessions;
+  const project: PeriodicProject = { repo: "o/r", trunk: "main", dryRun: false, jobs: [job()], joinJobs: true, forge, sessions };
+  const periodic = new Periodic({ log: () => {}, now: () => now, wait: async () => {} });
+
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "drain" });
+  assert.deepEqual([claimed, started], [0, 0]);
 });
 
 test("多台机器随机抢：每次只跑一遍，都有结果", async () => {

@@ -1,6 +1,6 @@
 import { cardOf, commandsOf, labelChange } from "./board.ts";
 import type { Board, Command } from "../shared/board.ts";
-import type { Job } from "../shared/settings.ts";
+import type { Job, PauseMode } from "../shared/settings.ts";
 import { decide, holdsSlot, stageOf } from "./flow.ts";
 import type { Forge, Snapshot } from "./forge/forge.ts";
 import { isOurs } from "./forge/markers.ts";
@@ -37,7 +37,7 @@ export interface Setup {
   machine: { id: string; name: string };
   /** 本机合计同时做几张单 */
   total?: number;
-  paused: boolean;
+  pause: PauseMode;
   projects: Project[];
   /** 有启用的项目没读到设置 */
   incomplete: boolean;
@@ -136,7 +136,7 @@ export class Engine {
 
   board(now = Date.now()): Board {
     if (!this.setup) return { readAt: 0, used: 0, projects: [], cards: [], jobs: [], quotas: [] };
-    const { machine, total, paused, projects } = this.setup;
+    const { machine, total, pause, projects } = this.setup;
     const items = [...this.seen.values()];
     const mine = items.filter((i) => !i.project.dryRun && currentClaim(i.snapshot.task)?.machine === machine.id && holdsSlot(i.snapshot.task));
     const quotas = Object.entries(quotaOf(items))
@@ -151,7 +151,7 @@ export class Engine {
         repo: p.repo, paused: p.paused, used: mine.filter((i) => i.project === p).length, ...(p.limit !== undefined && { limit: p.limit }),
         ...(p.dryRun && { trial: this.trials.get(p.repo) ?? {} }),
       })),
-      cards: items.flatMap((item) => cardOf(item, { machine: machine.id, now, paused: paused || item.project.paused, taskPaused: this.isTaskPaused(item) }) ?? []),
+      cards: items.flatMap((item) => cardOf(item, { machine: machine.id, now, paused: pause === "all" || item.project.paused, draining: pause === "drain", taskPaused: this.isTaskPaused(item) }) ?? []),
       jobs: this.periodic.cards(projects, now),
       quotas,
     };
@@ -299,7 +299,7 @@ export class Engine {
     this.reportPlans();
     await each(setup.projects, 4, async (project) => {
       try {
-        await this.periodic.round(project, { machine: setup.machine, paused: setup.paused });
+        await this.periodic.round(project, { machine: setup.machine, pause: setup.pause });
       } catch (error) {
         this.o.log(`${project.repo} 定时任务读取失败：${messageOf(error)}`);
       }
@@ -307,7 +307,7 @@ export class Engine {
   }
 
   async runJob(repo: string, id: string): Promise<void> {
-    await this.periodic.runNow(this.projectOf(repo), { machine: this.setup!.machine, paused: this.setup!.paused }, id);
+    await this.periodic.runNow(this.projectOf(repo), { machine: this.setup!.machine, pause: this.setup!.pause }, id);
   }
 
   private reportPlans(): void {
@@ -353,16 +353,21 @@ export class Engine {
   }
 
   private async allocate(items: Item[], granted: Set<string>): Promise<void> {
-    const { machine, total, paused, projects } = this.setup!;
+    const { machine, total, pause, projects } = this.setup!;
     // 不同项目的编号会重复，计算名额时用带仓库的编号
     const tasks = items.map((item) => ({ ...item.snapshot.task, ref: keyOf(item) }));
     const perProject = Object.fromEntries(projects.map((p) => [p.repo, p.limit]));
-    const { grants, claims } = plan(tasks, machine.id, { perProject, ...(total !== undefined && { total }) });
+    const pausedProjects = new Set(projects.filter((p) => p.paused).map((p) => p.repo));
+    const { grants, claims } = plan(tasks, machine.id, {
+      perProject,
+      ...(total !== undefined && { total }),
+      ...(pause !== "off" && { paused: true }),
+      ...(pausedProjects.size > 0 && { pausedProjects }),
+    });
     for (const ref of grants) granted.add(ref);
     const claimed: Item[] = [];
     for (const { ref, offer } of claims) {
       const item = items.find((i) => keyOf(i) === ref)!;
-      if (paused || item.project.paused) continue;
       this.say(item, `认领第 ${offer.round} 轮`);
       if (item.project.dryRun) {
         item.intent = "领下这张单，开始做";
@@ -400,7 +405,7 @@ export class Engine {
         now: Date.now(),
         settings: project.settings,
         granted,
-        paused: this.setup!.paused || project.paused,
+        paused: this.setup!.pause === "all" || project.paused,
         taskPaused,
         quota: quotaOf(all),
       });

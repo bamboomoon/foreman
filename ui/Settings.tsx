@@ -4,6 +4,7 @@ import { IconPlus, IconSettings, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import type { DesktopSettings, DesktopState } from "../shared/desktop.ts";
 import { whenText } from "../shared/format.ts";
+import { pauseModeSchema } from "../shared/settings.ts";
 import { api, useAction, useLoad } from "./api.ts";
 import { MODES } from "./Machine.tsx";
 import { TOOLS } from "./model.ts";
@@ -48,6 +49,20 @@ export function Settings({ state, reload, openProject, addProject, adding }: { s
                   onChange={(v) => { if (v && v !== settings.tool) save({ tool: v as DesktopSettings["tool"] }); }}
                 />
               </Row>
+            </Setting>
+            <Setting label="本机状态" hint="不接新单：进行中的单继续做到完成，空出名额不接新单；全部暂停：不接新单，也不再开新会话">
+              <SegmentedControl
+                aria-label="本机状态"
+                size="xs"
+                value={machine.pause}
+                disabled={off}
+                onChange={(v) => { const next = pauseModeSchema.safeParse(v); if (next.success && next.data !== machine.pause) saveMachine({ pause: next.data }); }}
+                data={[
+                  { value: "off", label: "运行中" },
+                  { value: "drain", label: "不接新单" },
+                  { value: "all", label: "全部暂停" },
+                ]}
+              />
             </Setting>
             <Setting label="并发上限" hint="所有项目合计同时最多做的单数。留空表示不限，此时每个项目需单独设上限">
               <NumberInput

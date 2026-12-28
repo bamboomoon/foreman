@@ -10,6 +10,7 @@ export interface Plan {
 
 /** 把本机的空名额分出去。先是要求继续的单，再是转交的，最后是新单；同类先到先得。 */
 export function plan(tasks: Task[], machine: string, limits: Limits): Plan {
+  if (limits.paused) return { grants: [], claims: [] };
   const used = new Map<string, number>();
   let total = 0;
   const take = (project: string) => {
@@ -21,8 +22,9 @@ export function plan(tasks: Task[], machine: string, limits: Limits): Plan {
 
   const wanted: { task: Task; rank: number; since: number; offer?: ClaimOffer }[] = [];
   for (const task of tasks) {
+    if (currentClaim(task)?.machine === machine && holdsSlot(task)) take(task.project);
+    if (limits.pausedProjects?.has(task.project)) continue;
     if (currentClaim(task)?.machine === machine) {
-      if (holdsSlot(task)) take(task.project);
       const since = waitingToContinueSince(task);
       if (since !== undefined) wanted.push({ task, rank: 0, since });
     }

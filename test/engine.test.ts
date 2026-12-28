@@ -113,7 +113,7 @@ class World {
 }
 
 const engine = (projects: Project[], { logs, ...setup }: Partial<Setup> & { logs?: string[] } = {}) =>
-  new Engine({ load: async () => ({ machine: { id: "m", name: "机器" }, total: 2, paused: false, incomplete: false, projects, ...setup }), claimWait: 0, log: (m) => logs?.push(m) });
+  new Engine({ load: async () => ({ machine: { id: "m", name: "机器" }, total: 2, pause: "off", incomplete: false, projects, ...setup }), claimWait: 0, log: (m) => logs?.push(m) });
 
 describe("调度循环", () => {
   it("从认领走到开会话，会话在跑时不再动", async () => {
@@ -189,11 +189,87 @@ describe("调度循环", () => {
     await engine([w.project()], { incomplete: true }).tick();
     assert.deepEqual(w.calls, []);
   });
-  it("暂停时不认领", async () => {
+  it("全部暂停或项目暂停时不认领、不推进", async () => {
     const w = new World();
     w.queued(1);
-    await engine([w.project()], { paused: true }).tick();
+    const active = w.queued(2);
+    active.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    active.issue!.labels = { "auto:in-progress": 1 };
+    w.locals.set("issue:2", { workspace: { clean: true, base: "ready" }, sessions: [] });
+    await engine([w.project()], { pause: "all" }).tick();
     await engine([w.project({ paused: true })]).tick();
+    assert.deepEqual(w.calls, []);
+  });
+  it("不接新单（drain）模式：进行中的单一路推进到完成并释放名额，不认领新单、不接手转交、不分配继续名额", async () => {
+    const w = new World();
+    // 1. 进行中的单（本机拥有，已有 PR，等审核）
+    const active = w.queued(1);
+    active.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    active.issue!.labels = { "auto:in-progress": 1 };
+    active.journal.push({ round: 1, type: "adopted" });
+    active.pr = {
+      number: 11, state: "open", draft: false, head: "h1", headAt: 1, stacked: false,
+      labels: { "auto:pr": 1, "auto:reviewing": 1 }, ci: "passed", mergeable: "clean", verdicts: [], feedback: [],
+    };
+    w.locals.set("issue:1", { workspace: { clean: true, base: "ready" }, sessions: [] });
+    // 2. 新排队的单
+    w.queued(2);
+    // 3. 别的机器申请转交的单
+    const release = w.queued(3);
+    release.claims.push({ id: 1, machine: "other", round: 1, fresh: true, since: 1 });
+    release.issue!.labels = { "auto:in-progress": 1, "auto:release": 2 };
+    // 4. 本机已完成但人打了 auto:resume 的单
+    const resume = w.queued(4);
+    resume.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    resume.issue!.labels = { "auto:done": 1 };
+    resume.journal.push({ round: 1, type: "adopted" }, { round: 1, type: "done", head: "h4" }, { round: 1, type: "handed-over" });
+    resume.pr = {
+      number: 14, state: "open", draft: false, head: "h4", headAt: 1, stacked: false,
+      labels: { "auto:pr": 1, "auto:ready": 1, "auto:resume": 5 }, ci: "passed", mergeable: "clean", verdicts: [], feedback: [],
+    };
+
+    const project = w.project();
+    const labelPr = new Map<number, Task>([[11, active], [14, resume]]);
+    const origLabel = project.forge.label;
+    project.forge.label = async (number, add, remove) => {
+      const t = labelPr.get(number);
+      if (!t) return origLabel(number, add, remove);
+      w.calls.push(`label ${number} ${add.join()} -${remove.join()}`.trim());
+      for (const l of remove) delete t.pr!.labels[l];
+      for (const l of add) t.pr!.labels[l] = 1;
+    };
+    project.forge.verdict = async (_pr, v) => {
+      w.calls.push(`verdict ${v.pass}`);
+      active.pr!.verdicts.push(v);
+    };
+    const e = engine([project], { pause: "drain" });
+
+    // 第一轮：进行中的单正常开审核会话；其余三张都不碰
+    await e.tick();
+    assert.ok(w.calls.some((c) => c.startsWith("start issue:1/1/review/")));
+    assert.ok(!w.calls.some((c) => c.startsWith("claim")));
+    assert.ok(!w.calls.includes("append continue"));
+    assert.equal(e.board().used, 1);
+    assert.deepEqual(e.board().cards.find((c) => c.ref === "issue:1")!.hints, []);
+    assert.deepEqual(e.board().cards.find((c) => c.ref === "issue:2")!.hints, ["本机已暂停（不接新单）"]);
+
+    // 审核通过后推进到 done / auto:ready 并释放名额，空出名额后仍不接新单
+    const reviewSession = w.locals.get("issue:1")!.sessions[0]!;
+    reviewSession.role = "review";
+    reviewSession.reviewer = "甲";
+    reviewSession.head = "h1";
+    reviewSession.state = "ended";
+    reviewSession.turns[0]!.outcome = { kind: "verdict", head: "h1", pass: true };
+    w.calls = [];
+    await e.tick();
+    assert.ok(w.calls.includes("append handed-over"));
+    assert.equal(e.board().used, 0);
+    assert.ok(!w.calls.some((c) => c.startsWith("claim")));
+    assert.ok(!w.calls.includes("append continue"));
+
+    // 下一轮名额全空，依然不认领新单、不接手转交、不分配继续名额
+    w.calls = [];
+    await e.tick();
     assert.deepEqual(w.calls, []);
   });
   it("按单子暂停和恢复：立即停掉该单在跑会话并冻结推进，恢复后继续", async () => {
@@ -285,7 +361,7 @@ describe("调度循环", () => {
     project.sessions.read = async (snap) => ({ ...(await read(snap)), quota: { claude: until } });
     const cleared: string[] = [];
     const e = new Engine({
-      load: async () => ({ machine: { id: "m", name: "机器" }, total: 2, paused: false, projects: [project], incomplete: false }),
+      load: async () => ({ machine: { id: "m", name: "机器" }, total: 2, pause: "off", projects: [project], incomplete: false }),
       log: () => {},
       claimWait: 1,
       clearQuota: (account) => cleared.push(account),

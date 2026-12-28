@@ -212,6 +212,32 @@ describe("名额", () => {
     assert.equal(stageOf(off), "off");
     assert.deepEqual(claims([off, queued(10)], { total: 1, perProject: {} }), []);
   });
+
+  test("本机不接新单时：不认领新单、不接受转交、也不分配继续名额", () => {
+    const release = { "auto:release": 50 };
+    const other = { claims: [claim({ machine: "b" })] };
+    const tasks = [
+      queued(10),
+      task({ ref: "issue:2", ...other, issue: issue({ labels: release }) }),
+      { ...done({}, { labels: { "auto:done": 21, ...release } }), ref: "issue:3", ...other },
+      done({ labels: { ...READY, "auto:resume": 99 } }),
+    ];
+    assert.deepEqual(plan(tasks, "me", { total: 5, perProject: {}, paused: true }), { grants: [], claims: [] });
+  });
+
+  test("已暂停的项目不接新单也不分配继续名额，但已占名额仍计入合计上限", () => {
+    const pausedInProgress = task({ ref: "issue:1", project: "p" });
+    const pausedResume = done({ labels: { ...READY, "auto:resume": 99 } });
+    pausedResume.ref = "issue:2";
+    const pausedQueued = queued(10, { project: "p" });
+    const otherQueued1 = queued(20, { project: "q" });
+    const otherQueued2 = queued(30, { project: "q" });
+    const pausedProjects = new Set(["p"]);
+    assert.deepEqual(
+      plan([pausedInProgress, pausedResume, pausedQueued, otherQueued1, otherQueued2], "me", { total: 2, perProject: {}, pausedProjects }),
+      { grants: [], claims: [{ ref: "issue:20", offer: { round: 1, fresh: true, since: 20 } }] },
+    );
+  });
 });
 
 describe("开发", () => {

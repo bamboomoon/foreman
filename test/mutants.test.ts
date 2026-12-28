@@ -68,6 +68,10 @@ const MUTANTS: Record<string, Core> = {
     ...core,
     decide: (task, local, ctx) => core.decide(task, local, { ...ctx, settings: { ...ctx.settings, asks: Infinity } }),
   },
+  不接新单时仍认领: {
+    ...core,
+    plan: (tasks, me, limits) => core.plan(tasks, me, { ...limits, paused: false }),
+  },
 };
 
 /** 次数上限很低时才容易走到 */

@@ -1,8 +1,9 @@
-import { ActionIcon, Badge, Divider, Group as Row, NavLink, Progress, ScrollArea, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Badge, Divider, Group as Row, Menu, NavLink, Progress, ScrollArea, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { IconAlertTriangle, IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
 import appIcon from "../assets/icon.svg";
 import type { Card, Column } from "../shared/board.ts";
 import type { DesktopState } from "../shared/desktop.ts";
+import type { PauseMode } from "../shared/settings.ts";
 import type { View } from "./App.tsx";
 import { api, useAction } from "./api.ts";
 import { GROUPS, shortName, TOOLS } from "./model.ts";
@@ -13,7 +14,9 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
   const { busy, run } = useAction();
   const { settings, board, problems, tool } = state;
   const { machine } = settings;
-  const { paused } = machine;
+  const { pause } = machine;
+  const setPause = (next: PauseMode, toast: string) =>
+    void run(() => api.saveSettings({ ...settings, machine: { ...machine, pause: next } }), toast);
 
   const item = (group?: Column) => {
     const Icon = group ? ICONS[group] : IconInbox;
@@ -144,23 +147,45 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
             <Row gap={7} wrap="nowrap" style={{ minWidth: 0 }}>
               <span className="dot" data-tone={toolTone} />
               <Text size="xs" fw={600} truncate>
-                {paused ? "本机已暂停" : `本机 ${board.used}/${machine.total ?? "∞"}`}
+                {pause === "all" ? "本机已暂停" : pause === "drain" ? `不接新单 ${board.used}/${machine.total ?? "∞"}` : `本机 ${board.used}/${machine.total ?? "∞"}`}
               </Text>
             </Row>
           </Tooltip>
           <Row gap={2} wrap="nowrap">
-            <Tooltip label={paused ? "恢复：继续接新单" : "暂停：不接新单，正在跑的会跑完"}>
-              <ActionIcon
-                size="sm"
-                variant="subtle"
-                color={paused ? "yellow" : "gray"}
-                loading={busy}
-                aria-label={paused ? "恢复本机" : "暂停本机"}
-                onClick={() => void run(() => api.saveSettings({ ...settings, machine: { ...machine, paused: !paused } }))}
-              >
-                {paused ? <IconPlayerPlay size={15} /> : <IconPlayerPause size={15} />}
-              </ActionIcon>
-            </Tooltip>
+            {pause === "off" ? (
+              <Menu position="top-end" withinPortal>
+                <Menu.Target>
+                  <Tooltip label="暂停本机">
+                    <ActionIcon size="sm" variant="subtle" color="gray" loading={busy} aria-label="暂停本机">
+                      <IconPlayerPause size={15} />
+                    </ActionIcon>
+                  </Tooltip>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Item onClick={() => setPause("drain", "已暂停接新单，进行中的单会继续完成")}>
+                    <Text size="xs" fw={600}>暂停（不接新单）</Text>
+                    <Text size="xs" c="dimmed">进行中的单继续完成，空出名额不接新单</Text>
+                  </Menu.Item>
+                  <Menu.Item onClick={() => setPause("all", "本机已全部暂停")}>
+                    <Text size="xs" fw={600}>全部暂停</Text>
+                    <Text size="xs" c="dimmed">不接新单，也不再启动或续接新会话</Text>
+                  </Menu.Item>
+                </Menu.Dropdown>
+              </Menu>
+            ) : (
+              <Tooltip label={pause === "drain" ? "恢复本机：当前不接新单，点击恢复接新单" : "恢复本机：当前已全部暂停，点击恢复运行"}>
+                <ActionIcon
+                  size="sm"
+                  variant="subtle"
+                  color="yellow"
+                  loading={busy}
+                  aria-label="恢复本机"
+                  onClick={() => setPause("off", "本机已恢复")}
+                >
+                  <IconPlayerPlay size={15} />
+                </ActionIcon>
+              </Tooltip>
+            )}
             <Tooltip label="本机设置">
               <ActionIcon
                 size="sm"
@@ -180,7 +205,7 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
             size={3}
             radius="xl"
             value={(board.used / machine.total) * 100}
-            color={paused ? "gray" : "indigo"}
+            color={pause === "all" ? "gray" : pause === "drain" ? "yellow" : "indigo"}
             aria-label={`名额用了 ${board.used} 个，共 ${machine.total} 个`}
           />
         )}

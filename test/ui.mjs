@@ -191,7 +191,7 @@ try {
     await click("恢复流程");
     await see("别人刚改过这份设置");
   });
-  await step("本机设置改了就存", async () => {
+  await step("本机设置改了就存，并可切换不接新单与全部暂停", async () => {
     await click("设置", "nav button");
     await fill("机器名", "二号机");
     await blur();
@@ -199,10 +199,20 @@ try {
     await blur();
     await toggle("有单子等我处理时通知");
     await wait(250);
+    await ev(`[...document.querySelectorAll("input[type=radio]")].find((r) => r.value === "drain").click()`);
+    await see("不接新单 1/4");
+    await ev(`[...document.querySelectorAll("input[type=radio]")].find((r) => r.value === "off").click()`);
+    await see("本机 1/4");
     await click("暂停本机");
+    await click("暂停（不接新单）", "[role=menuitem]");
+    await see("不接新单 1/4");
+    await click("恢复本机");
+    await see("本机 1/4");
+    await click("暂停本机");
+    await click("全部暂停", "[role=menuitem]");
     await see("本机已暂停");
-    const { machine: { name, total, paused }, notify } = calls("saveSettings").at(-1)[0];
-    assert.deepEqual([name, total, paused, notify], ["二号机", 4, true, false]);
+    const { machine: { name, total, pause }, notify } = calls("saveSettings").at(-1)[0];
+    assert.deepEqual([name, total, pause, notify], ["二号机", 4, "all", false]);
   });
   await step("深色", async () => {
     await ev(`[...document.querySelectorAll("input[type=radio]")].find((r) => r.value === "dark").click()`);

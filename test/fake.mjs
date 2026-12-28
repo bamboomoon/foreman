@@ -28,7 +28,7 @@ let team = {
   rework: { enabled: true, rows: [{ session: "original" }, { session: "new", agent }], timeoutMinutes: 60 }, retries: 1, asks: 3, archive: true,
   jobs: [{ id: "qa", name: "每日 QA", enabled: true, days: job.days, time: "03:00", timezone: job.timezone, skipUnchanged: true, prompt: "巡检 {{repo}}", timeoutMinutes: 60, issue: 21, since: 1, ...agent }],
 };
-let settings = { tool: "alma", notify: true, machine: { name: "一号机", total: 2, paused: false, projects: [{ repo: "o/web", dir: "/code/web", issue: 9, jobs: true, mode: "on" }] } };
+let settings = { tool: "alma", notify: true, machine: { name: "一号机", total: 2, pause: "off", projects: [{ repo: "o/web", dir: "/code/web", issue: 9, jobs: true, mode: "on" }] } };
 let quotas = [{ account: "claude", until: now + 3_600_000 }];
 let revision = 1;
 let conflict = false;

@@ -69,7 +69,7 @@ export class Loader {
     const projects = await Promise.all(active.map((p) => this.project(p)));
     return {
       machine: { id: this.o.machineId, name: machine.name || this.o.hostname },
-      paused: machine.paused,
+      pause: machine.pause,
       projects: projects.filter((p) => p !== undefined),
       incomplete: active.some((p, i) => p.mode === "on" && !projects[i]),
       ...(machine.total !== null && { total: machine.total }),
