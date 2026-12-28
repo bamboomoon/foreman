@@ -121,14 +121,16 @@ const herdrTaskResultSchema = z.object({
 type HerdrChat = z.infer<typeof herdrChatSchema>;
 type HerdrItem = z.infer<typeof herdrItemSchema>;
 
-const ID_TAG = /^<!-- foreman:id=([^\s>]+) -->\r?\n?/;
+const ID_TAG_HEAD = /^<!-- foreman:id=([^\s>]+) -->(?:\r?\n|$)/;
+const ID_TAG_TAIL = /(?:^|\r?\n)<!-- foreman:id=([^\s>]+) -->\s*$/;
 const DEFAULT_TAB = /^Tab \d+$/;
 const TRUST_PROMPT = /(trust this (?:folder|repository|project)|do you trust)/i;
 
 export const tagMessage = (id: string, text: string): string =>
-  ID_TAG.test(text) ? text : `<!-- foreman:id=${id} -->\n${text}`;
+  extractMessageId(text) !== undefined ? text : `${text}\n\n<!-- foreman:id=${id} -->`;
 
-export const extractMessageId = (text: string): string | undefined => ID_TAG.exec(text)?.[1];
+export const extractMessageId = (text: string): string | undefined =>
+  ID_TAG_TAIL.exec(text)?.[1] ?? ID_TAG_HEAD.exec(text)?.[1];
 
 const normalizePath = (p: string | null | undefined): string | undefined => {
   if (!p) return undefined;

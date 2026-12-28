@@ -301,7 +301,10 @@ describe("AlmaHerdrTool", () => {
 
   it("toHerdrEntries 正确区分程序消息编号、人工消息、回复和中断", () => {
     const tagged = tagMessage("foreman:repo:issue:1/1/dev/0/0", "正文");
+    assert.ok(tagged.startsWith("正文"));
+    assert.ok(tagged.endsWith("<!-- foreman:id=foreman:repo:issue:1/1/dev/0/0 -->"));
     assert.equal(extractMessageId(tagged), "foreman:repo:issue:1/1/dev/0/0");
+    assert.equal(extractMessageId("<!-- foreman:id=foreman:repo:issue:1/1/dev/0/0 -->\n旧格式正文"), "foreman:repo:issue:1/1/dev/0/0");
     const entries = toHerdrEntries([
       { id: "u1", kind: "user", time: "2026-12-28T00:00:00Z", text: tagged },
       { id: "a1", kind: "assistant", time: "2026-12-28T00:00:05Z", text: '完成 {"result":"finished"}' },
