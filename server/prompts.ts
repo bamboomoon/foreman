@@ -91,6 +91,10 @@ export function resultPrompt(): string {
   return `你上一轮没有按格式给出结果，可能中途被中断了。请检查当前进度：如果还没做完，接着完成并提交推送（开发任务请确认已创建 PR）；如果已经做完或卡住了，直接按格式回复说明和结果。\n\n${WRITER_RESULT}`;
 }
 
+export function retryRunPrompt(): string {
+  return `上一轮运行异常中断了。请检查当前工作区进度，接着完成这次定时任务；不要从头重复已经完成的步骤。如果已经做完或确实无法继续，按格式回复说明和结果。\n\n${WRITER_RESULT}`;
+}
+
 export function tidyPrompt(c: PromptContext): string {
   return join(
     `工作区里还有没提交或没推送的内容。属于这个任务的，提交并推送到 \`${c.snapshot.branch}\`；临时文件清理掉。推送失败就用 \`question\` 结束，说明里写明原因。`,

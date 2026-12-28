@@ -44,6 +44,18 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
 
   const toolTone = tool.error !== undefined ? "err" : tool.connected ? "ok" : "warn";
   const toolTip = `${TOOLS[settings.tool]}：${tool.error !== undefined ? `没连上（${tool.error}）` : tool.connected ? "已连接" : "正在连接"}`;
+  const runningJobs = board.jobs.filter((j) => j.last?.status === "running").length;
+  const issueJobs = board.jobs.filter((j) => j.error !== undefined || j.last?.status === "failed" || j.last?.status === "quota").length;
+  const jobsRight = issueJobs > 0
+    ? (
+      <Row gap={4} wrap="nowrap">
+        {runningJobs > 0 ? <span className="dot" data-tone="ok" /> : null}
+        <Badge size="xs" circle color="red" autoContrast>{issueJobs}</Badge>
+      </Row>
+    )
+    : runningJobs > 0
+      ? <Badge size="xs" variant="light" color="indigo">{`${runningJobs} 运行中`}</Badge>
+      : <Text size="xs" c="dimmed">{board.jobs.length}</Text>;
 
   return (
     <nav className="side" aria-label="主导航">
@@ -68,7 +80,7 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
                 leftSection={<IconCalendarClock size={16} stroke={1.7} />}
                 active={view.at === "jobs"}
                 variant="subtle"
-                rightSection={<Text size="xs" c="dimmed">{board.jobs.length}</Text>}
+                rightSection={jobsRight}
                 onClick={() => setView({ at: "jobs" })}
               />
             </>

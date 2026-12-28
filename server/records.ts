@@ -21,6 +21,8 @@ const place = z.object({
   base: base.optional(),
   /** 定时任务的工作区 */
   run: run.optional(),
+  /** 定时任务上次失败保留的工作区，下一次启动新运行前若干净则自动清理 */
+  failedRun: z.object({ job: z.string(), slot: time, sessionId: z.string().optional() }).optional(),
 });
 const session = z.object({
   /** 程序派的第一件活 */

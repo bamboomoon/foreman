@@ -275,6 +275,98 @@ test("定时任务限额到点自动续跑，暂停时不自动续跑", async ()
   assert.deepEqual(resumed, ["s1"]);
 });
 
+test("定时任务支持无结论自动追问、异常中断自动续跑，并透传失败原因与阶段", async () => {
+  const now = START + 3 * HOUR;
+  const slot = START + 3 * HOUR;
+  const baseKey = `job:qa/${slot}`;
+  let body = renderRecord(job(), { runs: [{ slot, status: "running", machine: "m", by: "甲", startedAt: slot }] });
+  const labels = new Set<string>();
+  const sent: Array<{ session: string; key: string; text: string }> = [];
+  const settled: Array<{ keep?: boolean }> = [];
+  let kept: Record<string, { slot: number; workspaceId: string; sessionId?: string }> = {};
+  let active: LocalRun | undefined = {
+    mark: { job: "qa", name: "每日 QA", issue: 5, slot, head: "h", timeout: 2 * HOUR },
+    workspaceId: "w1",
+    clean: true,
+    session: { id: "s1", role: "writer", state: "ended", startedAt: slot, lastActivityAt: now, turns: [{ key: baseKey, outcome: { kind: "crashed" }, report: "工具连接断开" }] },
+  };
+  const forge = {
+    issueBody: async () => body,
+    setIssueBody: async (_n: number, b: string) => { body = b; },
+    label: async (_n: number, add: string[], remove: string[]) => { add.forEach((l) => labels.add(l)); remove.forEach((l) => labels.delete(l)); },
+    runClaims: async () => [],
+    dropRunClaims: async () => {},
+  } as unknown as Forge;
+  const sessions = {
+    runs: async () => (active ? [active] : []),
+    failedRuns: async () => kept,
+    sendRun: async (session: string, key: string, text: string) => {
+      sent.push({ session, key, text });
+      active = { ...active!, session: { ...active!.session!, state: "running", turns: [...active!.session!.turns, { key }] } };
+    },
+    settleRun: async (_run: LocalRun, options?: { keep?: boolean }) => {
+      settled.push(options ?? {});
+      if (options?.keep && active) kept = { qa: { slot, workspaceId: active.workspaceId, ...(active.session?.id && { sessionId: active.session.id }) } };
+      active = undefined;
+    },
+  } as unknown as Sessions;
+  const project: PeriodicProject = { repo: "o/r", trunk: "main", dryRun: false, jobs: [job({ enabled: false })], joinJobs: true, settings: { retries: 1, asks: 1 }, forge, sessions };
+  const periodic = new Periodic({ log: () => {}, now: () => now, wait: async () => {} });
+
+  // 暂停时不发续跑，也不提前判死
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: true });
+  assert.equal(sent.length, 0);
+  assert.equal(settled.length, 0);
+
+  // 恢复后自动续跑第 1 次，卡片立即可见阶段与会话
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  assert.deepEqual(sent.map((s) => s.key), [`${baseKey}/retry/1`]);
+  let [card] = periodic.cards([project], now);
+  assert.equal(card!.phase, "自动续跑第 1 次");
+  assert.equal(card!.sessionId, "s1");
+  assert.equal(card!.canRun, false);
+
+  // 续跑后结束但未按格式给结论 -> 触发第 1 次自动追问
+  active = {
+    ...active!,
+    session: {
+      ...active!.session!,
+      state: "ended",
+      turns: [
+        { key: baseKey, outcome: { kind: "crashed" } },
+        { key: `${baseKey}/retry/1`, outcome: { kind: "malformed" }, report: "已经核对完成" },
+      ],
+    },
+  };
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  assert.deepEqual(sent.map((s) => s.key), [`${baseKey}/retry/1`, `${baseKey}/ask/1`]);
+  [card] = periodic.cards([project], now);
+  assert.equal(card!.phase, "自动追问第 1 次");
+
+  // 追问后仍然无格式结论 -> 用完上限，判失败并保留工作区供排查，同时允许立即重跑
+  active = {
+    ...active!,
+    session: {
+      ...active!.session!,
+      state: "ended",
+      turns: [
+        { key: baseKey, outcome: { kind: "crashed" } },
+        { key: `${baseKey}/retry/1`, outcome: { kind: "malformed" }, report: "已经核对完成" },
+        { key: `${baseKey}/ask/1`, outcome: { kind: "malformed" }, report: "忘了写 JSON" },
+      ],
+    },
+  };
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, paused: false });
+  assert.deepEqual(settled, [{ keep: true }]);
+  assert.equal(labels.has("auto:failed"), true);
+  [card] = periodic.cards([project], now);
+  assert.equal(card!.last?.status, "failed");
+  assert.match(card!.last?.report ?? "", /自动追问 1 次后仍未按格式给出结果/);
+  assert.equal(card!.workspaceId, "w1");
+  assert.equal(card!.sessionId, "s1");
+  assert.equal(card!.canRun, true);
+});
+
 test("多台机器随机抢：每次只跑一遍，都有结果", async () => {
   for (let seed = 0; seed < Number(process.env["SEEDS"] ?? 60); seed++) await simulate(seed).catch((e: Error) => { throw new Error(`seed ${seed}：${e.message}`, { cause: e }); });
 });

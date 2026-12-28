@@ -4,7 +4,8 @@ import { fillJob, jobRules, latestSlot, nextSlot, type Schedule } from "../share
 import type { Job } from "../shared/settings.ts";
 import type { Forge, RunClaim } from "./forge/forge.ts";
 import { marker, readMarker } from "./forge/markers.ts";
-import type { Agent, Time } from "./model.ts";
+import type { Agent, FlowSettings, Time } from "./model.ts";
+import { resultPrompt, retryRunPrompt } from "./prompts.ts";
 import { QUOTA_RESUME_BUFFER } from "./sessions/quota.ts";
 import type { LocalRun, Sessions } from "./sessions/sessions.ts";
 
@@ -36,6 +37,7 @@ export interface PeriodicProject {
   jobs: Job[];
   /** 本机参不参与 */
   joinJobs: boolean;
+  settings?: Pick<FlowSettings, "retries" | "asks">;
   forge: Forge;
   sessions: Sessions;
 }
@@ -113,11 +115,20 @@ export const createRecordIssue = (forge: Forge) => (job: Job) => forge.createIss
 
 // ---- 每一轮 ----
 
+interface SeenJob {
+  record: JobRecord;
+  active: boolean;
+  workspaceId?: string;
+  sessionId?: string;
+  phase?: string;
+}
+
 export class Periodic {
   private readonly o: { log(message: string): void; wait(): Promise<void>; now(): Time };
   /** 已经有结果的那一次，不用再看 */
   private readonly settled = new Map<string, Time>();
-  private readonly seen = new Map<string, { record: JobRecord; workspaceId?: string }>();
+  private readonly seen = new Map<string, SeenJob>();
+  private readonly errors = new Map<string, { message: string; at: Time }>();
 
   constructor(options: { log(message: string): void; wait(): Promise<void>; now(): Time }) {
     this.o = options;
@@ -126,14 +137,30 @@ export class Periodic {
   async round(project: PeriodicProject, ctx: PeriodicContext): Promise<void> {
     const { sessions, dryRun, jobs } = project;
     if (dryRun) return this.rehearse(project);
+    const errored = new Set<string>();
+    const phases = new Map<string, string>();
     // 没有任务时也要看：刚删掉的任务可能还在跑
     const runs = await sessions.runs();
     const open: LocalRun[] = [];
-    for (const run of runs) if (!(await this.guard(project, run.mark.name, () => this.follow(project, ctx, run)))) open.push(run);
+    for (const run of runs) {
+      const outcome = await this.guard(project, { id: run.mark.job, name: run.mark.name }, errored, () => this.follow(project, ctx, run));
+      if (!outcome?.done) {
+        open.push(run);
+        if (outcome?.phase) phases.set(run.mark.job, outcome.phase);
+      }
+    }
+    let failedRuns = (await sessions.failedRuns?.()) ?? {};
     for (const job of jobs) {
       const own = open.filter((r) => r.mark.job === job.id);
-      await this.guard(project, job.name, () => this.begin(project, ctx, job, own));
-      await this.guard(project, job.name, () => this.look(project, job, own[0]?.workspaceId));
+      const started = await this.guard(project, job, errored, () => this.begin(project, ctx, job, own));
+      let active = own[0];
+      if (started) {
+        active = (await sessions.runs()).find((r) => r.mark.job === job.id);
+        failedRuns = (await sessions.failedRuns?.()) ?? {};
+      }
+      await this.guard(project, job, errored, () => this.look(project, job, active, failedRuns[job.id], phases.get(job.id)));
+      const key = keyOf(project, job);
+      if (!errored.has(key)) this.errors.delete(key);
     }
   }
 
@@ -145,32 +172,69 @@ export class Periodic {
     if (job.issue === undefined) throw new Error("还没有记录 Issue，到设置页保存一次");
     if ((await project.sessions.runs()).some((r) => r.mark.job === id)) throw new Error("上一次还没跑完");
     const slot = this.o.now();
-    await project.forge.claimRun(job.issue, ctx.machine, slot, claimText(ctx, slot));
-    await this.launch(project, ctx, job, slot, parseRecord(await project.forge.issueBody(job.issue)), true);
-    const [run] = (await project.sessions.runs()).filter((r) => r.mark.job === id);
-    await this.look(project, job, run?.workspaceId);
+    try {
+      await project.forge.claimRun(job.issue, ctx.machine, slot, claimText(ctx, slot));
+      await this.launch(project, ctx, job, slot, parseRecord(await project.forge.issueBody(job.issue)), true);
+      const [run] = (await project.sessions.runs()).filter((r) => r.mark.job === id);
+      const failedRuns = (await project.sessions.failedRuns?.()) ?? {};
+      await this.look(project, job, run, failedRuns[job.id]);
+      this.errors.delete(keyOf(project, job));
+    } catch (error) {
+      this.errors.set(keyOf(project, job), { message: error instanceof Error ? error.message : String(error), at: this.o.now() });
+      throw error;
+    }
   }
 
   cards(projects: PeriodicProject[], now: Time): JobCard[] {
     return projects.flatMap((p) => p.jobs.map((job): JobCard => {
-      const seen = this.seen.get(keyOf(p, job));
+      const key = keyOf(p, job);
+      const seen = this.seen.get(key);
+      const error = this.errors.get(key);
       const last = seen?.record.runs[0];
       const next = job.enabled ? nextSlot(job, now) : undefined;
       return {
-        repo: p.repo, id: job.id, name: job.name, enabled: job.enabled, days: job.days, time: job.time, timezone: job.timezone,
-        canRun: !p.dryRun && job.issue !== undefined && !seen?.workspaceId,
+        repo: p.repo, id: job.id, name: job.name, enabled: job.enabled, model: job.model, days: job.days, time: job.time, timezone: job.timezone,
+        canRun: !p.dryRun && job.issue !== undefined && !seen?.active,
         ...(job.issue !== undefined && { issue: job.issue }),
         ...(next !== undefined && { next }),
-        ...(last && { last: { status: last.status, text: STATUS[last.status], by: last.by, at: last.endedAt ?? last.startedAt } }),
+        ...(last && {
+          last: {
+            status: last.status,
+            text: STATUS[last.status],
+            by: last.by,
+            at: last.endedAt ?? last.startedAt,
+            startedAt: last.startedAt,
+            ...(last.report && { report: last.report }),
+          },
+        }),
+        ...(seen?.phase && { phase: seen.phase }),
+        ...(error && { error }),
         ...(seen?.workspaceId && { workspaceId: seen.workspaceId }),
+        ...(seen?.sessionId && { sessionId: seen.sessionId }),
       };
     }));
   }
 
-  private async look(project: PeriodicProject, job: Job, workspaceId?: string): Promise<void> {
+  private async look(
+    project: PeriodicProject,
+    job: Job,
+    active?: LocalRun,
+    kept?: { slot: Time; workspaceId: string; sessionId?: string },
+    phaseOverride?: string,
+  ): Promise<void> {
     if (job.issue === undefined) return;
     const record = parseRecord(await project.forge.issueBody(job.issue));
-    this.seen.set(keyOf(project, job), { record, ...(workspaceId && { workspaceId }) });
+    const last = record.runs[0];
+    const phase = phaseOverride ?? (active ? phaseOf(active) : undefined);
+    const workspaceId = active?.workspaceId ?? (last?.status === "failed" ? kept?.workspaceId : undefined);
+    const sessionId = active?.session?.id ?? (last?.status === "failed" ? kept?.sessionId : undefined);
+    this.seen.set(keyOf(project, job), {
+      record,
+      active: active !== undefined,
+      ...(workspaceId && { workspaceId }),
+      ...(sessionId && { sessionId }),
+      ...(phase && { phase }),
+    });
   }
 
   private rehearse(project: PeriodicProject): void {
@@ -189,15 +253,15 @@ export class Periodic {
     return slot !== undefined && slot > job.since && slot > (this.settled.get(keyOf(project, job)) ?? 0) ? slot : undefined;
   }
 
-  private async begin(project: PeriodicProject, ctx: PeriodicContext, job: Job, own: LocalRun[]): Promise<void> {
+  private async begin(project: PeriodicProject, ctx: PeriodicContext, job: Job, own: LocalRun[]): Promise<boolean> {
     const { forge, joinJobs } = project;
     const { issue } = job;
     const slot = this.due(project, job);
-    if (slot === undefined || issue === undefined || ctx.paused || !joinJobs) return;
-    const settle = () => void this.settled.set(keyOf(project, job), slot);
+    if (slot === undefined || issue === undefined || ctx.paused || !joinJobs) return false;
+    const settle = () => { this.settled.set(keyOf(project, job), slot); return false; };
     // 等额度的不再等，换成新的一次；还在跑的等它跑完
     for (const run of own) {
-      if (run.session?.state !== "quota") return;
+      if (run.session?.state !== "quota") return false;
       await this.finish(project, ctx, run, "failed", "模型额度用完，到下一次运行时还没继续。");
       own.splice(own.indexOf(run), 1);
     }
@@ -223,6 +287,7 @@ export class Periodic {
       return settle();
     }
     await this.launch(project, ctx, job, slot, record, false);
+    return true;
   }
 
   /** 先读认领再读正文：获胜者先写正文再删认领，这样读不会两头落空 */
@@ -255,17 +320,17 @@ export class Periodic {
     await this.write(forge, job, issue, run);
   }
 
-  /** 跟进一次运行。返回 true 表示已经收尾 */
-  private async follow(project: PeriodicProject, ctx: PeriodicContext, run: LocalRun): Promise<boolean> {
+  /** 跟进一次运行。done 为 true 表示已经收尾 */
+  private async follow(project: PeriodicProject, ctx: PeriodicContext, run: LocalRun): Promise<{ done: boolean; phase?: string }> {
     const { forge, sessions } = project;
     const { mark, session } = run;
     const now = this.o.now();
     if (!session) {
       // 建好工作区就崩溃了，接着开；编号固定，不会重复
       const job = project.jobs.find((j) => j.id === mark.job);
-      if (!job) return this.finish(project, ctx, run, "failed", "会话没开起来，任务已经删掉。");
+      if (!job) return { done: await this.finish(project, ctx, run, "failed", "会话没开起来，任务已经删掉。") };
       await this.launch(project, ctx, job, mark.slot, parseRecord(await forge.issueBody(mark.issue)), true);
-      return false;
+      return { done: false, phase: "正在启动会话" };
     }
     if (session.state === "quota") {
       await this.update(forge, ctx, run, "quota");
@@ -273,23 +338,51 @@ export class Periodic {
         await sessions.resume(session.id);
         this.say(project, mark.name, "额度恢复时间已到，发送继续");
       }
-      return false;
+      return { done: false };
     }
     if (session.state !== "ended") {
       const { stopRequestedAt } = session;
-      if (stopRequestedAt !== undefined && now - stopRequestedAt > STUCK) return this.finish(project, ctx, { ...run, clean: false }, "failed", "会话卡死，而且停不掉，请在 Paseo 里手动停掉。");
+      if (stopRequestedAt !== undefined && now - stopRequestedAt > STUCK) return { done: await this.finish(project, ctx, { ...run, clean: false }, "failed", "会话卡死，而且停不掉，请在 Paseo 里手动停掉。") };
       if (stopRequestedAt === undefined && now - session.lastActivityAt > mark.timeout) {
         this.say(project, mark.name, "太久没有动静，停掉");
         await sessions.stop(session.id);
-        return false;
+        return { done: false };
       }
       await this.update(forge, ctx, run, "running");
-      return false;
+      return { done: false };
     }
     const turn = session.turns.at(-1);
-    const ok = turn?.outcome?.kind === "finished" || turn?.outcome?.kind === "declined";
-    const why = ok ? undefined : session.stopRequestedAt !== undefined ? "太久没有动静，程序把会话停掉了。" : turn?.outcome?.kind === "question" ? undefined : "会话中途崩溃。";
-    return this.finish(project, ctx, run, ok ? "ok" : "failed", [why, turn?.report].filter(Boolean).join("\n\n"));
+    const kind = turn?.outcome?.kind;
+    if (kind === "finished" || kind === "declined") {
+      return { done: await this.finish(project, ctx, run, "ok", turn?.report ?? "") };
+    }
+    const baseKey = `job:${mark.job}/${mark.slot}`;
+    const asksUsed = session.turns.filter((t) => t.key.startsWith(`${baseKey}/ask/`)).length;
+    const retriesUsed = session.turns.filter((t) => t.key.startsWith(`${baseKey}/retry/`)).length;
+    const maxAsks = project.settings?.asks ?? 3;
+    const maxRetries = project.settings?.retries ?? 1;
+    if (session.stopRequestedAt === undefined && sessions.sendRun) {
+      if (kind === "malformed" && asksUsed < maxAsks) {
+        if (ctx.paused) return { done: false, phase: "本机已暂停，等待自动追问" };
+        await sessions.sendRun(session.id, `${baseKey}/ask/${asksUsed + 1}`, resultPrompt());
+        this.say(project, mark.name, `没有按格式给出结果，第 ${asksUsed + 1}/${maxAsks} 次自动追问`);
+        return { done: false, phase: `自动追问第 ${asksUsed + 1} 次` };
+      }
+      if (kind === "crashed" && retriesUsed < maxRetries) {
+        if (ctx.paused) return { done: false, phase: "本机已暂停，等待自动续跑" };
+        await sessions.sendRun(session.id, `${baseKey}/retry/${retriesUsed + 1}`, retryRunPrompt());
+        this.say(project, mark.name, `异常中断，第 ${retriesUsed + 1}/${maxRetries} 次自动续跑`);
+        return { done: false, phase: `自动续跑第 ${retriesUsed + 1} 次` };
+      }
+    }
+    const why = session.stopRequestedAt !== undefined
+      ? "太久没有动静，程序把会话停掉了。"
+      : kind === "question"
+        ? undefined
+        : kind === "malformed"
+          ? asksUsed > 0 ? `自动追问 ${asksUsed} 次后仍未按格式给出结果。` : "会话结束但未按格式给出结果。"
+          : retriesUsed > 0 ? `会话异常中断，自动续跑 ${retriesUsed} 次后仍未完成。` : "会话中途崩溃。";
+    return { done: await this.finish(project, ctx, run, "failed", [why, turn?.report].filter(Boolean).join("\n\n")) };
   }
 
   /** 状态变了才写 */
@@ -300,7 +393,7 @@ export class Periodic {
     await forge.label(mark.issue, status === "quota" ? ["auto:quota"] : [], status === "quota" ? [] : ["auto:quota"]);
   }
 
-  /** 先写结果再删认领，最后归档；中途崩溃时重来一遍结果一样 */
+  /** 先写结果再删认领，最后归档或保留；中途崩溃时重来一遍结果一样 */
   private async finish(project: PeriodicProject, { machine }: PeriodicContext, run: LocalRun, status: "ok" | "failed", report: string): Promise<true> {
     const { forge, sessions } = project;
     const { mark, session, clean } = run;
@@ -312,7 +405,7 @@ export class Periodic {
     }, mark.head);
     await forge.label(mark.issue, status === "failed" ? ["auto:failed"] : [], status === "failed" ? ["auto:quota"] : ["auto:quota", "auto:failed"]);
     await this.dropClaims(forge, mark.issue, mark.slot);
-    await sessions.settleRun(run);
+    await sessions.settleRun(run, { keep: status === "failed" });
     this.say(project, mark.name, status === "ok" ? "跑完了" : `失败：${report.split("\n")[0]}`);
     return true;
   }
@@ -327,11 +420,15 @@ export class Periodic {
     await forge.dropRunClaims((await forge.runClaims(issue)).filter((c) => c.slot <= slot).map((c) => c.id));
   }
 
-  private async guard<T>(project: PeriodicProject, name: string, work: () => Promise<T>): Promise<T | undefined> {
+  private async guard<T>(project: PeriodicProject, job: { id: string; name: string }, errored: Set<string>, work: () => Promise<T>): Promise<T | undefined> {
+    const key = keyOf(project, job);
     try {
       return await work();
     } catch (error) {
-      this.say(project, name, `出错，下一轮再试：${error instanceof Error ? error.message : String(error)}`);
+      const message = error instanceof Error ? error.message : String(error);
+      errored.add(key);
+      this.errors.set(key, { message, at: this.o.now() });
+      this.say(project, job.name, `出错，下一轮再试：${message}`);
       return undefined;
     }
   }
@@ -341,7 +438,15 @@ export class Periodic {
   }
 }
 
-const keyOf = (project: PeriodicProject, job: Job) => `${project.repo}/${job.id}`;
+const keyOf = (project: PeriodicProject, job: { id: string }) => `${project.repo}/${job.id}`;
+const phaseOf = ({ mark, session }: LocalRun): string | undefined => {
+  if (!session) return "正在启动会话";
+  const baseKey = `job:${mark.job}/${mark.slot}`;
+  const last = session.turns.at(-1)?.key;
+  if (last?.startsWith(`${baseKey}/retry/`)) return `自动续跑第 ${last.slice(baseKey.length + 7)} 次`;
+  if (last?.startsWith(`${baseKey}/ask/`)) return `自动追问第 ${last.slice(baseKey.length + 5)} 次`;
+  return undefined;
+};
 const localTime = (at: Time, timeZone: string) => new Intl.DateTimeFormat("zh-CN", { timeZone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
 const claimText = ({ machine }: PeriodicContext, slot: Time) => `由机器 ${machine.name} 运行 ${new Date(slot).toISOString()} 这一次。`;
 /** 在 Paseo 里一个提供方就是一个账号 */

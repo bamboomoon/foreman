@@ -134,7 +134,10 @@ try {
   });
   await step("定时任务", async () => {
     await click("定时任务", "nav button");
+    await see("已启用");
+    await see("已暂停");
     await see("正在跑");
+    await see("主分支编译失败");
     await click("立即跑一次每日 QA");
     await click("打开会话");
     assert.deepEqual([calls("runJob"), calls("openWorkspace")], [[["o/web", "qa"]], [["p1"]]]);

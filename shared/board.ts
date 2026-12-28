@@ -70,15 +70,29 @@ const jobCardSchema = z.object({
   id: z.string(),
   name: z.string(),
   enabled: z.boolean(),
+  model: z.string(),
   days: z.array(z.number()),
   time: z.string(),
   timezone: z.string(),
   /** 记录 Issue */
   issue: z.number().optional(),
   next: z.number().optional(),
-  last: z.object({ status: z.enum(["running", "quota", "ok", "failed", "skipped"]), text: z.string(), by: z.string(), at: z.number() }).optional(),
-  /** 正在本机跑的工作区 */
+  last: z.object({
+    status: z.enum(["running", "quota", "ok", "failed", "skipped"]),
+    text: z.string(),
+    by: z.string(),
+    at: z.number(),
+    startedAt: z.number().optional(),
+    report: z.string().optional(),
+  }).optional(),
+  /** 本机当前阶段提示，例如自动重试或自动追问 */
+  phase: z.string().optional(),
+  /** 本机最近一次启动或轮询报错 */
+  error: z.object({ message: z.string(), at: z.number() }).optional(),
+  /** 正在本机跑的工作区，或上次失败保留的工作区 */
   workspaceId: z.string().optional(),
+  /** 对应的会话，用于直接打开 */
+  sessionId: z.string().optional(),
   canRun: z.boolean(),
 });
 export type JobCard = z.output<typeof jobCardSchema>;

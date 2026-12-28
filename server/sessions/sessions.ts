@@ -70,7 +70,11 @@ export interface Sessions {
   trunkHead(): Promise<string>;
   /** 本机还没收尾的定时任务 */
   runs(): Promise<LocalRun[]>;
+  /** 本机为定时任务保留的最近一次失败工作区 */
+  failedRuns?(): Promise<Record<string, { slot: Time; workspaceId: string; sessionId?: string }>>;
   startRun(mark: RunMark, branch: string, launch: { agent: Agent; title: string; text: string }): Promise<void>;
-  /** 收尾：干净就归档，不干净就留给人，都不再出现在 runs 里 */
-  settleRun(run: LocalRun): Promise<void>;
+  /** 向定时任务会话发送追问或续跑消息，按 key 去重 */
+  sendRun?(session: string, key: string, text: string): Promise<void>;
+  /** 收尾：keep 为 false 且干净时归档，keep 为 true 时保留工作区供排查并在下次运行前清理 */
+  settleRun(run: LocalRun, options?: { keep?: boolean }): Promise<void>;
 }

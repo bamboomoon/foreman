@@ -293,7 +293,7 @@ describe("本机会话", () => {
     assert.deepEqual([saved["places"], saved["sessions"], saved["sent"]], [[], {}, {}]);
   });
 
-  it("定时任务：只认程序开的会话，收尾后不再出现", async () => {
+  it("定时任务：只认程序开的会话，收尾后不再出现；失败保留工作区并在下次启动前清理干净的旧工作区", async () => {
     const s = sessions();
     await s.refresh();
     const run: RunMark = { job: "qa", name: "每日 QA", issue: 5, slot: 1000, head: "h", timeout: 1 };
@@ -303,8 +303,37 @@ describe("本机会话", () => {
     assert.equal(rest.length, 0);
     assert.deepEqual([found!.mark, found!.session!.id, found!.clean], [run, "s1", true]);
     assert.deepEqual(await s.refs(), []);
-    await s.settleRun(found!);
+
+    // sendRun 按 key 去重
+    await s.sendRun("s1", "job:qa/1000/retry/1", "继续");
+    await s.sendRun("s1", "job:qa/1000/retry/1", "继续");
+    assert.equal(tool.get("s1").log.filter((e) => e.type === "message").length, 2);
+
+    // 失败收尾时保留工作区供排查，不再出现在 runs 里，但出现在 failedRuns 里
+    await s.settleRun(found!, { keep: true });
     assert.deepEqual(await s.runs(), []);
-    assert.equal(tool.open_.length, 0);
+    assert.equal(tool.open_.length, 1);
+    const failed = await s.failedRuns();
+    assert.deepEqual(failed["qa"], { slot: 1000, workspaceId: "w1", sessionId: "s1" });
+
+    // 下一次启动同一任务时，自动归档干净的旧失败工作区
+    const run2: RunMark = { job: "qa", name: "每日 QA", issue: 5, slot: 2000, head: "h", timeout: 1 };
+    await s.startRun(run2, "auto/qa-2", { agent: AGENT, title: "QA 2", text: "查 2" });
+    assert.equal(tool.open_.length, 1);
+    assert.equal(sh(tool.open_[0]!.dir, "branch", "--show-current"), "auto/qa-2");
+    assert.deepEqual(await s.failedRuns(), {});
+
+    // 再次失败保留，但工作区里有未提交改动：下次启动时保护代码不归档
+    const [found2] = await s.runs();
+    await s.settleRun(found2!, { keep: true });
+    const dirtyDir = tool.open_[0]!.dir;
+    writeFileSync(join(dirtyDir, "dirty.txt"), "keep me");
+    const run3: RunMark = { job: "qa", name: "每日 QA", issue: 5, slot: 3000, head: "h", timeout: 1 };
+    await s.startRun(run3, "auto/qa-3", { agent: AGENT, title: "QA 3", text: "查 3" });
+    assert.equal(tool.open_.length, 2);
+    assert.ok(existsSync(join(dirtyDir, "dirty.txt")));
+    const [found3] = await s.runs();
+    await s.settleRun(found3!);
+    assert.equal(tool.open_.length, 1);
   });
 });

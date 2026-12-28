@@ -17,10 +17,10 @@ let cards = [
   { ...base, ref: "issue:3", number: 3, title: "按销量排序", column: "queued", step: "等 #2 做完", stages: stages(["todo"], ["todo"], ["todo"], ["todo"]), commands: ["unqueue"] },
   { ...base, ref: "issue:4", number: 4, title: "占位图", column: "done", step: "等合并", until: ago(5), pr: { number: 14, url: "https://github.com/o/web/pull/14" }, hints: ["先合并 #2 的 PR"], stages: stages(["done"], ["done"], ["done"], ["now", "等你合并"]), events: [claim], commands: ["continue"] },
 ];
-const job = { repo: "o/web", days: [0, 1, 2, 3, 4, 5, 6], time: "03:00", timezone: "Asia/Taipei", enabled: true };
+const job = { repo: "o/web", model: "claude/opus", days: [0, 1, 2, 3, 4, 5, 6], time: "03:00", timezone: "Asia/Taipei", enabled: true };
 const jobs = [
-  { ...job, id: "qa", name: "每日 QA", issue: 21, next: now + 3_600_000, last: { status: "failed", text: "失败", by: "一号机", at: ago(600) }, canRun: true },
-  { ...job, id: "rules", name: "整理审核规则", enabled: false, issue: 22, workspaceId: "p1", last: { status: "running", text: "正在跑", by: "一号机", at: ago(2) }, canRun: false },
+  { ...job, id: "qa", name: "每日 QA", issue: 21, next: now + 3_600_000, last: { status: "failed", text: "失败", by: "一号机", at: ago(600), report: "主分支编译失败，无法启动全栈环境。\n\n已创建缺陷单 #1139。" }, canRun: true },
+  { ...job, id: "rules", name: "整理审核规则", enabled: false, issue: 22, workspaceId: "p1", last: { status: "running", text: "正在跑", by: "一号机", at: ago(2), startedAt: ago(2) }, canRun: false },
 ];
 const agent = { model: "claude/opus", thinking: "high" };
 let team = {

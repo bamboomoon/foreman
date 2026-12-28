@@ -339,19 +339,67 @@ export class LocalSessions implements Sessions {
     }));
   }
 
+  async failedRuns(): Promise<Record<string, { slot: Time; workspaceId: string; sessionId?: string }>> {
+    const kept = (await this.found()).filter((f) => f.record.failedRun);
+    const result: Record<string, { slot: Time; workspaceId: string; sessionId?: string }> = {};
+    for (const { record, place } of kept) {
+      const failed = record.failedRun!;
+      if (result[failed.job] && result[failed.job]!.slot >= failed.slot) continue;
+      result[failed.job] = { slot: failed.slot, workspaceId: place.id, ...(failed.sessionId && { sessionId: failed.sessionId }) };
+    }
+    return result;
+  }
+
   async startRun(run: RunMark, branch: string, launch: { agent: Agent; title: string; text: string }): Promise<void> {
+    await this.cleanupFailedRuns(run.job);
     const key = runKey(run);
     const existing = (await this.found()).find((f) => f.record.branch === branch);
     const { place } = existing ?? (await this.open({ project: this.project, branch, run }, { key: `${key}/workspace`, title: launch.title, from: this.trunk }));
     await this.launch(place, { key, ...launch });
   }
 
-  async settleRun({ mark, workspaceId, clean }: LocalRun): Promise<void> {
+  async sendRun(session: string, key: string, text: string): Promise<void> {
+    const id = this.prefix + key;
+    if (this.records.data.sent[id] && has(await this.tool.entries(session), id)) return;
+    this.records.data.sent[id] = {};
+    this.records.save();
+    await this.tool.send(session, id, text);
+  }
+
+  async settleRun({ mark, workspaceId, session, clean }: LocalRun, options?: { keep?: boolean }): Promise<void> {
     const found = (await this.found()).find((f) => f.place.id === workspaceId);
     if (!found) return;
+    const prefix = this.prefix + runKey(mark);
+    if (options?.keep) {
+      delete found.record.run;
+      found.record.failedRun = { job: mark.job, slot: mark.slot, ...(session?.id && { sessionId: session.id }) };
+      for (const id of Object.keys(this.records.data.sent)) if (id.startsWith(prefix)) delete this.records.data.sent[id];
+      this.records.save();
+      return;
+    }
     if (clean) await this.close(found, runKey(mark));
     // 留给人处理，程序不再管
-    else this.records.forget(found.record, [], this.prefix + runKey(mark));
+    else this.records.forget(found.record, [], prefix);
+  }
+
+  /** 下一次启动该任务前，把上次失败留下的干净工作区自动归档清理 */
+  private async cleanupFailedRuns(job: string): Promise<void> {
+    const places = await this.tool.places();
+    const stale = this.records.data.places.filter((r) => r.project === this.project && r.failedRun?.job === job);
+    for (const record of stale) {
+      const place = places.find((p) => p.id === record.id);
+      const prefix = `${this.prefix}job:${job}/${record.failedRun!.slot}`;
+      if (!place) {
+        this.records.forget(record, [], prefix);
+        continue;
+      }
+      if (await new Git(place.dir).isClean(record.branch)) {
+        await this.close({ record, place }, `job:${job}/${record.failedRun!.slot}`);
+      } else {
+        delete record.failedRun;
+        this.records.save();
+      }
+    }
   }
 }
 
