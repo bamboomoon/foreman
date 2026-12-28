@@ -17,7 +17,7 @@ export interface CardInput {
   intent?: string;
 }
 
-export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: { machine: string; now: Time; paused: boolean; draining?: boolean; taskPaused?: boolean }): Card | undefined {
+export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: { machine: string; now: Time; paused: boolean; draining?: "machine" | "project"; taskPaused?: boolean }): Card | undefined {
   const { task, title, url, prUrl } = snapshot;
   const place = placeOf(task, project.settings, observed.local.sessions);
   if (!place) return undefined;
@@ -108,7 +108,7 @@ function checkStep(task: Task, settings: FlowSettings): string {
 function hintsOf(
   task: Task,
   sessions: Session[],
-  { now, paused, draining, taskPaused, column }: { now: Time; paused: boolean; draining?: boolean; taskPaused?: boolean; column: Card["column"] },
+  { now, paused, draining, taskPaused, column }: { now: Time; paused: boolean; draining?: "machine" | "project"; taskPaused?: boolean; column: Card["column"] },
 ): string[] {
   const { issue } = task;
   const pr = currentPr(task);
@@ -130,7 +130,7 @@ function hintsOf(
   if (releaseRequestedAt(task) !== undefined) hints.push("等别的机器接手");
   if (sessions.some((s) => s.humanAt !== undefined && now - s.humanAt < HUMAN_QUIET)) hints.push("有人在会话里操作");
   if ((paused || taskPaused) && (stage !== "done" || column === "queued")) hints.push("已暂停");
-  else if (draining && column === "queued") hints.push("本机已暂停（不接新单）");
+  else if (draining && column === "queued") hints.push(draining === "project" ? "流程已暂停（不接新单）" : "本机已暂停（不接新单）");
   if (stage === "done" && pr) {
     if (pr.mergeable === "conflict") hints.push("有冲突");
     if (pr.head !== p.doneHead) hints.push("完成后有新提交");

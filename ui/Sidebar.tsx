@@ -41,7 +41,9 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
     if (problems.some((p) => p.repo === repo)) return { tone: "err", tip: "有问题" };
     if (mode === "off") return { tone: "off", tip: "停用" };
     if (mode === "dry") return { tone: "warn", tip: "只读试跑" };
-    if (board.projects.find((p) => p.repo === repo)?.paused) return { tone: "warn", tip: "流程已暂停" };
+    const projectPause = board.projects.find((p) => p.repo === repo)?.pause;
+    if (projectPause === "drain") return { tone: "warn", tip: "流程暂停（不接新单）" };
+    if (projectPause === "all") return { tone: "warn", tip: "流程已暂停" };
     return { tone: "ok", tip: "运行中" };
   };
 

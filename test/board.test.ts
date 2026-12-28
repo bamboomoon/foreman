@@ -16,7 +16,7 @@ const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
   number: 9, state: "open", draft: false, head: "h", headAt: 300, stacked: false, labels: { "auto:pr": 300 }, ci: "passed", mergeable: "clean", verdicts: [], feedback: [], ...over,
 });
 const adopted: JournalEntry = { type: "adopted" };
-const card = (t: Task, local: Local = { sessions: [] }, o: { machine?: string; dryRun?: boolean; paused?: boolean; draining?: boolean; taskPaused?: boolean } = {}) =>
+const card = (t: Task, local: Local = { sessions: [] }, o: { machine?: string; dryRun?: boolean; paused?: boolean; draining?: "machine" | "project"; taskPaused?: boolean } = {}) =>
   cardOf(
     {
       project: { repo: "o/r", settings: settings(), dryRun: o.dryRun ?? false },
@@ -72,19 +72,22 @@ describe("卡片放在哪一列", () => {
     assert.deepEqual([c.column, c.since, c.until], ["done", 200, 800]);
     assert.deepEqual(c.hints, ["有冲突", "完成后有新提交", "有新评论", "先合并 #3 的 PR"]);
   });
-  it("不接新单模式只在排队卡片显示提示，进行中卡片不标已暂停", () => {
-    const q = card(queued([]), undefined, { draining: true })!;
-    assert.deepEqual(q.hints, ["本机已暂停（不接新单）"]);
+  it("不接新单模式只在排队卡片显示提示（区分本机与项目流程），进行中卡片不标已暂停", () => {
+    const qMachine = card(queued([]), undefined, { draining: "machine" })!;
+    assert.deepEqual(qMachine.hints, ["本机已暂停（不接新单）"]);
+    const qProject = card(queued([]), undefined, { draining: "project" })!;
+    assert.deepEqual(qProject.hints, ["流程已暂停（不接新单）"]);
     const resumeQueued = task(
       { pr: pr({ labels: { "auto:pr": 1, "auto:ready": 2, "auto:resume": 900 } }) },
       [adopted, { type: "done", head: "h" }, { type: "handed-over" }],
     );
-    assert.deepEqual(card(resumeQueued, undefined, { draining: true })!.hints, ["本机已暂停（不接新单）"]);
+    assert.deepEqual(card(resumeQueued, undefined, { draining: "machine" })!.hints, ["本机已暂停（不接新单）"]);
+    assert.deepEqual(card(resumeQueued, undefined, { draining: "project" })!.hints, ["流程已暂停（不接新单）"]);
     assert.deepEqual(card(resumeQueued, undefined, { paused: true })!.hints, ["已暂停"]);
-    const w = card(task(), undefined, { draining: true })!;
-    assert.deepEqual(w.hints, []);
-    const wp = card(task(), undefined, { draining: true, taskPaused: true })!;
-    assert.deepEqual(wp.hints, ["已暂停"]);
+    assert.deepEqual(card(task(), undefined, { draining: "machine" })!.hints, []);
+    assert.deepEqual(card(task(), undefined, { draining: "project" })!.hints, []);
+    assert.deepEqual(card(task(), undefined, { draining: "machine", taskPaused: true })!.hints, ["已暂停"]);
+    assert.deepEqual(card(task(), undefined, { draining: "project", taskPaused: true })!.hints, ["已暂停"]);
   });
 });
 

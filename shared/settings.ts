@@ -45,9 +45,21 @@ const job = agent.extend({
 });
 export type Job = z.output<typeof job>;
 
-/** 团队设置：存在设置 Issue 里，全队一致 */
-export const teamSchema = z.object({
-  paused: z.boolean().default(false),
+export const pauseModeSchema = z.enum(["off", "drain", "all"]);
+export type PauseMode = z.output<typeof pauseModeSchema>;
+
+function migratePause(raw: unknown): unknown {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if (obj["pause"] === undefined && typeof obj["paused"] === "boolean") {
+      return { ...obj, pause: obj["paused"] ? "all" : "off" };
+    }
+  }
+  return raw;
+}
+
+const teamBase = z.object({
+  pause: pauseModeSchema.default("off"),
   trunk: z.string().trim().min(1, "要填基准分支").default("main"),
   dev: agent.extend({ prompt, timeoutMinutes: minutes(60) }).default({ ...agy("gemini-4-neon", "high"), timeoutMinutes: 60 }),
   requireCi: z.boolean().default(true),
@@ -85,6 +97,9 @@ export const teamSchema = z.object({
   jobs: z.array(job).refine((all) => new Set(all.map((j) => j.id)).size === all.length, "任务编号重复").default([]),
 });
 
+/** 团队设置：存在设置 Issue 里，全队一致 */
+export const teamSchema = z.preprocess(migratePause, teamBase);
+
 export type Team = z.output<typeof teamSchema>;
 export type AgentChoice = z.output<typeof agent>;
 
@@ -102,9 +117,6 @@ const project = z.object({
   mode: z.enum(["off", "dry", "on"]).default("off"),
 });
 
-export const pauseModeSchema = z.enum(["off", "drain", "all"]);
-export type PauseMode = z.output<typeof pauseModeSchema>;
-
 const machineBase = z
   .object({
     /** 便于辨认的机器名，不填用主机名 */
@@ -119,15 +131,7 @@ const machineBase = z
   .refine((m) => m.projects.every((p) => p.mode !== "on" || p.issue !== undefined), "启用前要先有设置 Issue");
 
 /** 本机设置：只管这台机器 */
-export const machineSchema = z.preprocess((raw) => {
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const obj = raw as Record<string, unknown>;
-    if (obj["pause"] === undefined && typeof obj["paused"] === "boolean") {
-      return { ...obj, pause: obj["paused"] ? "all" : "off" };
-    }
-  }
-  return raw;
-}, machineBase);
+export const machineSchema = z.preprocess(migratePause, machineBase);
 
 export type Machine = z.output<typeof machineSchema>;
 export type ProjectEntry = Machine["projects"][number];

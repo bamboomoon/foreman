@@ -1,5 +1,6 @@
 /** 任务面板的数据，后台和界面共用 */
 import { z } from "zod";
+import { pauseModeSchema } from "./settings.ts";
 
 const columnSchema = z.enum(["queued", "working", "attention", "done"]);
 export type Column = z.output<typeof columnSchema>;
@@ -104,7 +105,7 @@ export const boardSchema = z.object({
   total: z.number().optional(),
   projects: z.array(z.object({
     repo: z.string(),
-    paused: z.boolean(),
+    pause: pauseModeSchema,
     used: z.number(),
     limit: z.number().optional(),
     /** 只读试跑才有。readAt 是最近一次读到的时间，还没读过就没有 */

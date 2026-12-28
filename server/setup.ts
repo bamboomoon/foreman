@@ -92,7 +92,7 @@ export class Loader {
         repo,
         trunk: team.trunk,
         dryRun: entry.mode !== "on",
-        paused: team.paused,
+        pause: team.pause,
         settings: flowSettings(team),
         jobs: team.jobs,
         joinJobs: entry.jobs,

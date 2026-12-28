@@ -74,6 +74,24 @@ describe("提示词", () => {
 });
 
 describe("团队设置", () => {
+  it("项目暂停模式支持 off/drain/all，兼容旧配置 paused 布尔字段，且读写往返幂等", () => {
+    assert.equal(teamSchema.parse({}).pause, "off");
+    assert.equal(teamSchema.parse({ pause: "drain" }).pause, "drain");
+    assert.equal(teamSchema.parse({ pause: "all" }).pause, "all");
+    const migratedTrue = teamSchema.parse({ paused: true });
+    assert.equal(migratedTrue.pause, "all");
+    assert.deepEqual(teamSchema.parse(migratedTrue), migratedTrue);
+    const migratedFalse = teamSchema.parse({ paused: false });
+    assert.equal(migratedFalse.pause, "off");
+    assert.deepEqual(teamSchema.parse(migratedFalse), migratedFalse);
+    assert.equal(teamSchema.parse({ pause: "drain", paused: true }).pause, "drain");
+    assert.equal(teamSchema.safeParse({ pause: "invalid" }).success, false);
+    for (const pause of ["off", "drain", "all"] as const) {
+      const saved = team({ pause });
+      const state = parseTeam(renderTeam(saved));
+      assert.deepEqual(state.status === "ready" && state.values, saved);
+    }
+  });
   it("写进 Issue 再读出来不变，提示词里有代码块也一样", () => {
     const prompt = "先跑：\n```json\n{}\n```\n再看 <!-- 注释 -->";
     const saved = team({
@@ -91,10 +109,10 @@ describe("团队设置", () => {
     const [mine, theirs] = [new TeamStore(dataDir()), new TeamStore(dataDir())];
     const f = forge(bodies);
     const { revision } = await mine.read("o/r", 1, f);
-    const saved = await theirs.save("o/r", 1, f, revision, team({ paused: true }));
+    const saved = await theirs.save("o/r", 1, f, revision, team({ pause: "all" }));
     assert.equal(saved.status, "saved");
     assert.deepEqual(await mine.save("o/r", 1, f, revision, team({ trunk: "x" })), { status: "conflict" });
-    assert.match(bodies[1]!, /"paused": true/);
+    assert.match(bodies[1]!, /"pause": "all"/);
   });
   it("新建设置 Issue 沿用本机的设置", async () => {
     const teams = new TeamStore(dataDir());
@@ -112,19 +130,20 @@ describe("每轮读设置", () => {
   const machine = (mode: string, issue?: number) => machineSchema.parse({ projects: [{ repo: "o/r", dir: "/x", mode, ...(issue && { issue }) }] });
 
   it("设置 Issue 改坏时沿用上次有效的，并提醒一次；改好后恢复", async () => {
-    const bodies: Record<number, string> = { 1: renderTeam(team({ trunk: "a", paused: true })) };
+    const bodies: Record<number, string> = { 1: renderTeam(team({ trunk: "a", pause: "all" })) };
     const log: string[] = [];
     const loader = setup(forge(bodies), log);
     await loader.load(machine("on", 1));
     bodies[1] = bodies[1]!.replace('"trunk": "a"', '"trunk": ""');
     for (let i = 0; i < 2; i++) {
       const { projects, incomplete } = await loader.load(machine("on", 1));
-      assert.deepEqual([projects[0]!.trunk, projects[0]!.paused, incomplete], ["a", true, false]);
+      assert.deepEqual([projects[0]!.trunk, projects[0]!.pause, incomplete], ["a", "all", false]);
     }
     assert.equal(log.length, 1);
     assert.match(loader.problems.get("o/r")!, /沿用上次有效的：trunk：要填基准分支/);
-    bodies[1] = renderTeam(team({ trunk: "b" }));
-    assert.equal((await loader.load(machine("on", 1))).projects[0]!.trunk, "b");
+    bodies[1] = renderTeam(team({ trunk: "b", pause: "drain" }));
+    const loaded = await loader.load(machine("on", 1));
+    assert.deepEqual([loaded.projects[0]!.trunk, loaded.projects[0]!.pause], ["b", "drain"]);
     assert.equal(loader.problems.size, 0);
   });
   it("从没读到过有效设置的项目不处理，也不能当作没有单", async () => {

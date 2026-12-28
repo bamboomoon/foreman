@@ -186,8 +186,14 @@ try {
     const [, added] = calls("saveTeam").at(-1)[2].jobs;
     assert.deepEqual([added.id, added.name, added.time, added.days, added.model, added.enabled], ["job", "清理", "04:30", [1, 2, 3, 4, 5, 6], "claude/sonnet", false]);
   });
-  await step("别人先改了就不覆盖", async () => {
+  await step("项目流程支持不接新单与全部暂停，别人先改了就不覆盖", async () => {
     await click("暂停流程");
+    await click("暂停（不接新单）", "[role=menuitem]");
+    await see("不接新单");
+    assert.equal(calls("saveTeam").at(-1)[2].pause, "drain");
+    await click("切换为全部暂停");
+    await see("已暂停");
+    assert.equal(calls("saveTeam").at(-1)[2].pause, "all");
     await click("恢复流程");
     await see("别人刚改过这份设置");
   });

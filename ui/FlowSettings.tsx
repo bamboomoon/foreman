@@ -1,5 +1,5 @@
 /** 一个项目：全队共用的开发流程，和它在这台电脑上怎么跑 */
-import { ActionIcon, Alert, Badge, Button, Center, Group as Row, Loader, ScrollArea, Select, Stack, Switch, Table, Tabs, Text, TextInput, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Button, Center, Group as Row, Loader, Menu, ScrollArea, Select, Stack, Switch, Table, Tabs, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import type { DesktopState, TeamState } from "../shared/desktop.ts";
@@ -98,7 +98,13 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
       </Tabs.Tab>
     );
   };
-  const status = project.mode !== "on" ? { color: "gray", label: MODES.find((m) => m.value === project.mode)!.label } : saved.paused ? { color: "yellow", label: "已暂停" } : { color: "teal", label: "运行中" };
+  const status = project.mode !== "on"
+    ? { color: "gray", label: MODES.find((m) => m.value === project.mode)!.label }
+    : saved.pause === "all"
+      ? { color: "yellow", label: "已暂停" }
+      : saved.pause === "drain"
+        ? { color: "yellow", label: "不接新单" }
+        : { color: "teal", label: "运行中" };
 
   return (
     <Models value={models.data}>
@@ -114,10 +120,40 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
             <Row gap={8} wrap="nowrap">
               {changed ? (
                 <Button size="xs" variant="subtle" color="gray" disabled={busy} onClick={() => setDraft(saved)}>放弃修改</Button>
+              ) : saved.pause === "off" ? (
+                <Menu position="bottom-end" withinPortal>
+                  <Menu.Target>
+                    <Button size="xs" variant="default" disabled={busy}>暂停流程</Button>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    <Menu.Item onClick={() => void save({ ...saved, pause: "drain" }, "流程已暂停（不接新单），进行中的单会继续完成")}>
+                      <Text size="xs" fw={600}>暂停（不接新单）</Text>
+                      <Text size="xs" c="dimmed">进行中的单继续完成，空出名额不接新单</Text>
+                    </Menu.Item>
+                    <Menu.Item onClick={() => void save({ ...saved, pause: "all" }, "流程已全部暂停")}>
+                      <Text size="xs" fw={600}>全部暂停</Text>
+                      <Text size="xs" c="dimmed">不接新单，也不再启动或续接新会话</Text>
+                    </Menu.Item>
+                  </Menu.Dropdown>
+                </Menu>
               ) : (
-                <Button size="xs" variant="default" disabled={busy} onClick={() => void save({ ...saved, paused: !saved.paused }, saved.paused ? "流程已恢复" : "流程已暂停，正在跑的会跑完")}>
-                  {saved.paused ? "恢复流程" : "暂停流程"}
-                </Button>
+                <>
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    color="gray"
+                    disabled={busy}
+                    onClick={() => void save(
+                      { ...saved, pause: saved.pause === "drain" ? "all" : "drain" },
+                      saved.pause === "drain" ? "流程已全部暂停" : "流程已暂停（不接新单），进行中的单会继续完成",
+                    )}
+                  >
+                    {saved.pause === "drain" ? "切换为全部暂停" : "切换为不接新单"}
+                  </Button>
+                  <Button size="xs" variant="default" disabled={busy} onClick={() => void save({ ...saved, pause: "off" }, "流程已恢复")}>
+                    恢复流程
+                  </Button>
+                </>
               )}
               <Button size="xs" disabled={!changed || !checked.success} loading={busy} onClick={() => { if (checked.success) void save(checked.data, "已保存"); }}>保存</Button>
             </Row>

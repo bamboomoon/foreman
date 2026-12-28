@@ -24,7 +24,7 @@ const jobs = [
 ];
 const agent = { model: "claude/opus", thinking: "high" };
 let team = {
-  paused: false, trunk: "main", dev: { ...agent, timeoutMinutes: 60 }, requireCi: true, ciGraceMinutes: 30, fixConflicts: true, fixAttempts: 5, reviewers: [{ id: "a", model: "gone/x", timeoutMinutes: 60 }], reviewInParallel: true,
+  pause: "off", trunk: "main", dev: { ...agent, timeoutMinutes: 60 }, requireCi: true, ciGraceMinutes: 30, fixConflicts: true, fixAttempts: 5, reviewers: [{ id: "a", model: "gone/x", timeoutMinutes: 60 }], reviewInParallel: true,
   rework: { enabled: true, rows: [{ session: "original" }, { session: "new", agent }], timeoutMinutes: 60 }, retries: 1, asks: 3, archive: true,
   jobs: [{ id: "qa", name: "每日 QA", enabled: true, days: job.days, time: "03:00", timezone: job.timezone, skipUnchanged: true, prompt: "巡检 {{repo}}", timeoutMinutes: 60, issue: 21, since: 1, ...agent }],
 };
@@ -35,7 +35,7 @@ let conflict = false;
 let window;
 
 const reads = {
-  state: () => ({ settings, hostname: "电脑", tool: { connected: true }, board: { readAt: now, used: 1, total: 2, projects: [{ repo: "o/web", paused: team.paused, used: 1 }], cards, jobs, quotas }, problems: [], log: [{ at: now, message: "记录一条" }] }),
+  state: () => ({ settings, hostname: "电脑", tool: { connected: true }, board: { readAt: now, used: 1, total: 2, projects: [{ repo: "o/web", pause: team.pause, used: 1 }], cards, jobs, quotas }, problems: [], log: [{ at: now, message: "记录一条" }] }),
   readTeam: () => ({ status: "ready", revision: String(revision), values: team }),
   models: () => [{ value: "claude", label: "Claude", state: "ready", modes: [], models: [{ value: "opus", label: "Opus", preferred: true, thinking: [{ value: "high", label: "high" }] }, { value: "sonnet", label: "Sonnet", preferred: false, thinking: [] }] }],
   loginItem: () => undefined,
@@ -44,8 +44,8 @@ const writes = {
   saveTeam: (_repo, _revision, values) => {
     if (conflict) return { status: "conflict" };
     team = values;
-    // 停过一次流程后，假装别人也改了
-    conflict = team.paused;
+    // 全部暂停一次流程后，假装别人也改了
+    conflict = team.pause === "all";
     return { status: "saved", revision: String(++revision), values };
   },
   saveSettings: (next) => { settings = next; },
@@ -78,6 +78,6 @@ ipcMain.handle("api", (_event, name, args) => {
   }
 });
 void app.whenReady().then(() => {
-  window = new BrowserWindow({ width: 1120, height: 780, titleBarStyle: "hiddenInset", webPreferences: { contextIsolation: true, sandbox: true, preload: `${APP}/electron/preload.cjs` } });
+  window = new BrowserWindow({ width: 1120, height: 780, titleBarStyle: "hiddenInset", webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false, preload: `${APP}/electron/preload.cjs` } });
   void window.loadFile(`${APP}/dist/index.html`);
 });

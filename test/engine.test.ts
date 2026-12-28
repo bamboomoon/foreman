@@ -108,7 +108,7 @@ class World {
       startRun: async () => this.call("start-run"),
       settleRun: async () => {},
     };
-    return { repo: this.repo, trunk: "main", prompts: { reviewers: {} }, dryRun: false, paused: false, settings, jobs: [], joinJobs: true, forge, sessions, ...extra };
+    return { repo: this.repo, trunk: "main", prompts: { reviewers: {} }, dryRun: false, pause: "off", settings, jobs: [], joinJobs: true, forge, sessions, ...extra };
   }
 }
 
@@ -197,8 +197,90 @@ describe("调度循环", () => {
     active.issue!.labels = { "auto:in-progress": 1 };
     w.locals.set("issue:2", { workspace: { clean: true, base: "ready" }, sessions: [] });
     await engine([w.project()], { pause: "all" }).tick();
-    await engine([w.project({ paused: true })]).tick();
+    await engine([w.project({ pause: "all" })]).tick();
     assert.deepEqual(w.calls, []);
+  });
+  it("项目不接新单（drain）模式：本项目进行中的单做到完成并释放名额，不接新单/转交/继续，且不阻塞同机其他项目", async () => {
+    const a = new World("o/a");
+    const b = new World("o/b");
+    // 项目 A：1 张进行中（待审核）、1 张新排队、1 张转交、1 张 auto:resume
+    const active = a.queued(1);
+    active.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    active.issue!.labels = { "auto:in-progress": 1 };
+    active.journal.push({ round: 1, type: "adopted" });
+    active.pr = {
+      number: 11, state: "open", draft: false, head: "h1", headAt: 1, stacked: false,
+      labels: { "auto:pr": 1, "auto:reviewing": 1 }, ci: "passed", mergeable: "clean", verdicts: [], feedback: [],
+    };
+    a.locals.set("issue:1", { workspace: { clean: true, base: "ready" }, sessions: [] });
+    a.queued(2);
+    const release = a.queued(3);
+    release.claims.push({ id: 1, machine: "other", round: 1, fresh: true, since: 1 });
+    release.issue!.labels = { "auto:in-progress": 1, "auto:release": 2 };
+    const resume = a.queued(4);
+    resume.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    resume.issue!.labels = { "auto:done": 1 };
+    resume.journal.push({ round: 1, type: "adopted" }, { round: 1, type: "done", head: "h4" }, { round: 1, type: "handed-over" });
+    resume.pr = {
+      number: 14, state: "open", draft: false, head: "h4", headAt: 1, stacked: false,
+      labels: { "auto:pr": 1, "auto:ready": 1, "auto:resume": 5 }, ci: "passed", mergeable: "clean", verdicts: [], feedback: [],
+    };
+    // 项目 B（未暂停）：2 张新排队
+    b.queued(1);
+    b.queued(2);
+
+    const projectA = a.project({ pause: "drain" });
+    const labelPr = new Map<number, Task>([[11, active], [14, resume]]);
+    const origLabel = projectA.forge.label;
+    projectA.forge.label = async (number, add, remove) => {
+      const t = labelPr.get(number);
+      if (!t) return origLabel(number, add, remove);
+      a.calls.push(`label ${number} ${add.join()} -${remove.join()}`.trim());
+      for (const l of remove) delete t.pr!.labels[l];
+      for (const l of add) t.pr!.labels[l] = 1;
+    };
+    projectA.forge.verdict = async (_pr, v) => {
+      a.calls.push(`verdict ${v.pass}`);
+      active.pr!.verdicts.push(v);
+    };
+    const e = engine([projectA, b.project()], { total: 2 });
+
+    // 第一轮：A 进行中的单照常开审核，A 其余三张不认领/不分配；A 占 1 个名额，B 只能认领 1 张（受 total: 2 限制）
+    await e.tick();
+    assert.ok(a.calls.some((c) => c.startsWith("start issue:1/1/review/")));
+    assert.ok(!a.calls.some((c) => c.startsWith("claim")));
+    assert.ok(!a.calls.includes("append continue"));
+    assert.deepEqual(b.calls.filter((c) => c.startsWith("claim")), ["claim issue:1"]);
+    const board1 = e.board();
+    assert.equal(board1.used, 2);
+    assert.equal(board1.projects.find((p) => p.repo === "o/a")!.pause, "drain");
+    assert.equal(board1.projects.find((p) => p.repo === "o/b")!.pause, "off");
+    assert.deepEqual(board1.cards.find((c) => c.repo === "o/a" && c.ref === "issue:1")!.hints, []);
+    assert.deepEqual(board1.cards.find((c) => c.repo === "o/a" && c.ref === "issue:2")!.hints, ["流程已暂停（不接新单）"]);
+    assert.deepEqual(board1.cards.find((c) => c.repo === "o/b" && c.ref === "issue:2")!.hints, []);
+
+    // A 的进行中单审核通过并完成、释放名额
+    const reviewSession = a.locals.get("issue:1")!.sessions[0]!;
+    reviewSession.role = "review";
+    reviewSession.reviewer = "甲";
+    reviewSession.head = "h1";
+    reviewSession.state = "ended";
+    reviewSession.turns[0]!.outcome = { kind: "verdict", head: "h1", pass: true };
+    a.calls = [];
+    b.calls = [];
+    await e.tick();
+    assert.ok(a.calls.includes("append handed-over"));
+    assert.ok(!a.calls.some((c) => c.startsWith("claim")));
+    assert.ok(!a.calls.includes("append continue"));
+    assert.equal(e.board().used, 1);
+
+    // 下一轮：空出的名额交给 B 认领第 2 张，A 依然什么都不认领/不分配
+    a.calls = [];
+    b.calls = [];
+    await e.tick();
+    assert.deepEqual(a.calls, []);
+    assert.deepEqual(b.calls.filter((c) => c.startsWith("claim")), ["claim issue:2"]);
+    assert.equal(e.board().used, 2);
   });
   it("不接新单（drain）模式：进行中的单一路推进到完成并释放名额，不认领新单、不接手转交、不分配继续名额", async () => {
     const w = new World();
@@ -510,7 +592,7 @@ describe("调度循环", () => {
     };
     it("先发评论，再打继续的标签", async () => {
       const w = stopped();
-      const e = engine([w.project({ paused: true })]);
+      const e = engine([w.project({ pause: "all" })]);
       await e.tick();
       w.calls = [];
       await e.answer("o/r", "issue:1", " 先减后折 ");
@@ -520,7 +602,7 @@ describe("调度循环", () => {
     });
     it("标签没打上时重试，不重复发评论；答复改了就再发", async () => {
       const w = stopped();
-      const e = engine([w.project({ paused: true })]);
+      const e = engine([w.project({ pause: "all" })]);
       await e.tick();
       w.calls = [];
       w.broken.add("label");
@@ -534,7 +616,7 @@ describe("调度循环", () => {
     it("空的、冒充程序评论的、不是停下的、只读试跑的都不发", async () => {
       const w = stopped();
       w.queued(2);
-      const e = engine([w.project({ paused: true })]);
+      const e = engine([w.project({ pause: "all" })]);
       await e.tick();
       w.calls = [];
       await assert.rejects(e.answer("o/r", "issue:1", " "), /还没写/);
