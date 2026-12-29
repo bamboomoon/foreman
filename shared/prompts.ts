@@ -18,7 +18,7 @@ export const DEFAULT_PROMPTS: Record<PromptStep, string> = {
   dev: `/poteto-mode {{task}}
 
 逐条核验 Issue 的验收条件，没验证的不算通过。`,
-  review: `/poteto-mode {{task}}
+  review: `{{task}}
 
 按 \`git show origin/{{trunk}}:REVIEW.md\`（没有就跳过）里的规范审核。只有正常使用中会遇到、合并前必须修复的问题才算不通过；极端输入、极小概率的情况只写成可选建议。`,
   rework: `/poteto-mode {{task}}
