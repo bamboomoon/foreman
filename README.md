@@ -28,6 +28,8 @@ Foreman 是一个桌面客户端，把打了标签的 GitHub Issue 交给本地 
 
 虚线边框的步骤需要你操作，其余步骤由 Foreman 自动完成。
 
+### 开发流程
+
 ```mermaid
 flowchart LR
     classDef human stroke-dasharray: 5 5,stroke-width: 2px
@@ -41,6 +43,29 @@ flowchart LR
     D -->|超过上限或无法解决| E
     E -->|答复并继续| B
 ```
+
+### Bug 自动分诊流程（可选）
+
+```mermaid
+flowchart LR
+    classDef human stroke-dasharray: 5 5,stroke-width: 2px
+
+    IN["QA 打 auto:qa 或人打 auto:bug"]:::human --> T["程序抢单：auto:bug-triaging（只读核查代码）"]
+    T -->|"P0/P1 且改动可控（自动放行且未超日上限）"| Q["自动打 auto:queued → 进入开发流程"]
+    T -->|"P2 体验 / 高风险 / 仅建议 / 超日上限"| P["打 auto:bug-pending（等你拍板）"]:::human
+    T -->|"细枝末叶 / 低性价比 / 重复"| S["打 auto:bug-skipped（不关单，留作拒修判例）"]
+    P -->|"点入队修复"| Q
+    P -->|"点跳过不修"| S
+    S -.->|"想强修：点入队修复"| Q
+```
+
+| 标签 | 谁打 | 作用 |
+|---|---|---|
+| `auto:bug` | 人 / QA / 外部脚本 | 显式交给 Bug 自动分诊评估（默认入口标签为 `auto:qa`、`auto:bug`，可在项目设置自定义） |
+| `auto:qa` | 每日 QA 定时任务 | 巡检来源标记，也是默认分诊入口之一，入队开发后继续保留以便追溯 |
+| `auto:bug-triaging` | 程序 | 正在进行只读分诊（多机防重，不占开发名额） |
+| `auto:bug-pending` | 程序 | 待你拍板（P2 体验 / 边界高风险 / 仅建议模式 / 超出当日放行上限 / 分诊失败） |
+| `auto:bug-skipped` | 程序 或 人 | 低性价比跳过（不关闭 Issue，沉淀为后续分诊与每日 QA 的拒修判例） |
 
 ## 适合谁、不适合谁
 

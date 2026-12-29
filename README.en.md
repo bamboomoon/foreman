@@ -28,6 +28,8 @@ With Foreman, the loop works like this:
 
 Dashed steps require human action. Foreman runs the rest automatically.
 
+### Development workflow
+
 ```mermaid
 flowchart LR
     classDef human stroke-dasharray: 5 5,stroke-width: 2px
@@ -41,6 +43,29 @@ flowchart LR
     D -->|Limit reached or blocked| E
     E -->|Reply and continue| B
 ```
+
+### Automatic bug triage workflow (optional)
+
+```mermaid
+flowchart LR
+    classDef human stroke-dasharray: 5 5,stroke-width: 2px
+
+    IN["Daily QA adds auto:qa or human adds auto:bug"]:::human --> T["Claim & run read-only triage (auto:bug-triaging)"]
+    T -->|"Verified P0/P1 & low risk (auto mode, under daily cap)"| Q["Auto-add auto:queued → Development workflow"]
+    T -->|"P2 UX / high risk / suggest mode / daily cap reached"| P["Add auto:bug-pending (You decide)"]:::human
+    T -->|"Low-ROI / edge fuzzing / duplicate"| S["Add auto:bug-skipped (kept open as precedent)"]
+    P -->|"Approve to queue"| Q
+    P -->|"Skip"| S
+    S -.->|"Override & approve"| Q
+```
+
+| Label | Applied by | Purpose |
+|---|---|---|
+| `auto:bug` | Human / QA / script | Explicit entry label for automatic bug triage (default entry labels: `auto:qa`, `auto:bug`, configurable per project) |
+| `auto:qa` | Daily QA scheduled job | Source label for QA-discovered issues and default triage entry; kept through development for traceability |
+| `auto:bug-triaging` | Foreman | Read-only triage in progress (single-machine claimed, does not consume dev slots) |
+| `auto:bug-pending` | Foreman | Awaiting your decision (P2 UX / high risk / suggest mode / daily cap reached / triage failed) |
+| `auto:bug-skipped` | Foreman or human | Skipped as low-ROI (issue stays open and serves as rejection precedent for future triage and QA) |
 
 ## Who it is for
 
