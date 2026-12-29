@@ -78,6 +78,13 @@ describe("会话记录", () => {
     assert.equal(read([ask("f:a"), reply("Usage limit reached")]).quotaUntil, AT + 1 + HOUR);
     assert.equal(read([ask("f:a"), reply("Usage limit reached"), ask("f:b"), reply("好")]).quotaUntil, undefined);
   });
+  it("Bug 分诊结论：识别有效三档裁决与非法格式", () => {
+    const ok = read([ask("f:a"), reply('经核实为主干崩溃\n{"decision":"queue","severity":"p0"}')], { role: "triage" }).turns[0]!;
+    assert.deepEqual(ok.outcome, { kind: "triage", decision: "queue", severity: "p0" });
+    assert.equal(ok.report, "经核实为主干崩溃");
+    const bad = read([ask("f:a"), reply('{"decision":"unknown","severity":"p0"}')], { role: "triage" }).turns[0]!;
+    assert.deepEqual(bad.outcome, { kind: "malformed" });
+  });
   it("结论只认结尾那段，正文里的 JSON 和代码不算", () => {
     assert.equal(lastJson("函数写成 { return a } 就行"), undefined);
     assert.equal(lastJson('格式是 {"pass":true}，我还没审完'), undefined);

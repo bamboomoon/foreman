@@ -48,6 +48,27 @@ export interface LocalRun {
   clean: boolean;
 }
 
+/** Bug 自动分诊的一次运行，记在本机记录里 */
+export interface TriageMark {
+  issue: number;
+  title: string;
+  triggerAt: Time;
+  head: string;
+  timeout: Time;
+}
+
+export interface LocalTriage {
+  mark: TriageMark;
+  workspaceId: string;
+  /** 本次分诊在工作区里开过的所有程序会话（含主模型重试与备用模型会话） */
+  sessions: Session[];
+  /** 用完额度的账号和恢复时间 */
+  quota: Record<string, Time>;
+  /** 没有未提交或未推送的内容 */
+  clean: boolean;
+  view?: { sessions: Record<string, { title: string; model: string }> };
+}
+
 /** 本机的工作区和会话。带 key 的操作可以放心重试，不会重复。 */
 export interface Sessions {
   /** 每轮开始时调用一次 */
@@ -77,4 +98,9 @@ export interface Sessions {
   sendRun?(session: string, key: string, text: string): Promise<void>;
   /** 收尾：keep 为 false 且干净时归档，keep 为 true 时保留工作区供排查并在下次运行前清理 */
   settleRun(run: LocalRun, options?: { keep?: boolean }): Promise<void>;
+  /** 本机还没收尾的 Bug 自动分诊 */
+  triages?(): Promise<LocalTriage[]>;
+  startTriage?(mark: TriageMark, branch: string, launch: { key: string; agent: Agent; title: string; text: string; fallbackReason?: "quota" | "failed" }): Promise<void>;
+  sendTriage?(session: string, key: string, text: string): Promise<void>;
+  settleTriage?(triage: LocalTriage, options?: { keep?: boolean }): Promise<void>;
 }

@@ -1,4 +1,4 @@
-import { DEFAULT_PROMPTS, devRules, fill, IGNORED, reviewRules, reworkRules, verdictFormat, WRITER_RESULT } from "../shared/prompts.ts";
+import { DEFAULT_PROMPTS, DEFAULT_TRIAGE_PROMPT, devRules, fill, fillTriage, IGNORED, reviewRules, reworkRules, triageFormat, triageRules, verdictFormat, WRITER_RESULT } from "../shared/prompts.ts";
 import type { Snapshot } from "./forge/forge.ts";
 import type { ReworkCause } from "./model.ts";
 import type { Base } from "./sessions/sessions.ts";
@@ -100,4 +100,20 @@ export function tidyPrompt(c: PromptContext): string {
     `工作区里还有没提交或没推送的内容。属于这个任务的，提交并推送到 \`${c.snapshot.branch}\`；临时文件清理掉。推送失败就用 \`question\` 结束，说明里写明原因。`,
     WRITER_RESULT,
   );
+}
+
+export function triagePrompt(o: { repo: string; issue: number; trunk: string; cli: string }, template = DEFAULT_TRIAGE_PROMPT): string {
+  return join(
+    fillTriage(template, {
+      task: `对 ${o.repo} 的 Issue #${o.issue} 做自动 Bug 分诊。`,
+      repo: o.repo,
+      issue: String(o.issue),
+      trunk: o.trunk,
+    }),
+    triageRules(o.cli),
+  );
+}
+
+export function triageFormatPrompt(): string {
+  return `你上一轮没有按格式给出分诊结论，可能中途被中断了。如果还没核查完，请在当前进度上继续完成；如果已经核查完，请按格式输出分诊报告和结论 JSON。\n\n${triageFormat()}`;
 }

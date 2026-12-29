@@ -170,15 +170,81 @@ describe("面板的显示", () => {
     assert.deepEqual([0, 5, 60, 90, 3000].map((m) => duration(m * MINUTE)), ["不到 1 分钟", "5 分钟", "1 小时", "1 小时 30 分", "2 天"]);
     assert.equal(timeText({ column: "done", since: 0, until: 30 * MINUTE }, 90 * MINUTE), "用了 30 分钟，1 小时前完成");
   });
-  it("默认只看 7 天内完成的；按机器筛选时留着没人接的单", () => {
+  it("默认只看 7 天内完成的；按机器筛选时留着没人接的单；默认不把已跳过单混进主列表", () => {
     const now = 30 * 24 * 60 * MINUTE;
     const old = { ...card(task())!, column: "done" as const, until: 1 };
     const waiting = card(queued([]))!;
     const mine = card(task())!;
+    const skipped = { ...card(queued([]))!, ref: "issue:99", column: "skipped" as const };
     const none = { repo: "", machine: "", allDone: false };
     assert.equal(visible([old], none, now).length, 0);
     assert.equal(visible([old], { ...none, allDone: true }, now).length, 1);
-    assert.deepEqual(visible([mine, waiting], { ...none, machine: "二号机" }, now), [waiting]);
+    assert.deepEqual(visible([mine, waiting, skipped], { ...none, machine: "二号机" }, now), [waiting]);
+    assert.deepEqual(visible([waiting, skipped], { ...none, includeSkipped: true }, now).map((c) => c.ref), ["issue:7", "issue:99"]);
+  });
+
+  it("Bug 分诊卡片：分诊中、待拍板、已跳过与自动放行排队", () => {
+    const triaging = task({ claims: [], issue: { open: true, labels: { "auto:bug-triaging": 500 }, dependencies: [], hasOpenChildren: false } });
+    assert.deepEqual(at(triaging), ["working", "Bug 自动分诊中"]);
+
+    const pending = task({
+      claims: [],
+      issue: { open: true, labels: { "auto:bug-pending": 600 }, dependencies: [], hasOpenChildren: false },
+      triage: [{ decision: "ask", severity: "p2", triggerAt: 500, at: 600, machine: "m", report: "设计稿偏差" }],
+    });
+    const pc = card(pending)!;
+    assert.equal(pc.column, "attention");
+    assert.match(pc.step, /待分诊拍板.*P2/);
+    assert.deepEqual(pc.commands, ["approve", "skip", "retriage", "close"]);
+    assert.deepEqual(labelChange(pending, "approve"), { target: "issue", add: ["auto:queued"], remove: ["auto:bug-pending", "auto:bug-skipped", "auto:bug-triaging"] });
+    assert.deepEqual(labelChange(pending, "skip"), { target: "issue", add: ["auto:bug-skipped"], remove: ["auto:bug-pending", "auto:bug-triaging"] });
+
+    const skipped = task({
+      claims: [],
+      issue: { open: true, labels: { "auto:bug-skipped": 700 }, dependencies: [], hasOpenChildren: false },
+      triage: [{ decision: "skip", severity: "low", triggerAt: 500, at: 700, machine: "m", report: "极端操作" }],
+    });
+    const sc = card(skipped)!;
+    assert.equal(sc.column, "skipped");
+    assert.deepEqual(sc.commands, ["approve", "retriage"]);
+
+    const autoP0 = task({
+      ref: "issue:8",
+      claims: [],
+      issue: { open: true, labels: { "auto:queued": 810, "auto:qa": 700 }, dependencies: [], hasOpenChildren: false },
+      triage: [{ decision: "queue", severity: "p0", triggerAt: 700, at: 800, autoQueued: true, machine: "m", report: "主干启动崩溃" }],
+    });
+    const autoP0Card = card(autoP0)!;
+    assert.deepEqual([autoP0Card.column, autoP0Card.step, autoP0Card.queueRank], ["queued", "自动放行 P0 · 等名额", 2]);
+    assert.deepEqual(autoP0Card.bug, { severity: "p0", auto: true });
+    assert.equal(autoP0Card.triage?.report, "主干启动崩溃");
+
+    const manualBug = task({
+      ref: "issue:9",
+      claims: [],
+      issue: { open: true, labels: { "auto:queued": 805, "auto:bug": 700 }, dependencies: [], hasOpenChildren: false },
+      triage: [{ decision: "ask", severity: "p2", triggerAt: 700, at: 750, autoQueued: false, machine: "m", report: "设计稿对齐偏差" }],
+    });
+    const manualBugCard = card(manualBug)!;
+    assert.deepEqual(manualBugCard.bug, { severity: "p2" });
+    assert.equal(manualBugCard.queueRank, 3);
+
+    const autoP1 = task({
+      ref: "issue:10",
+      claims: [],
+      issue: { open: true, labels: { "auto:queued": 790 }, dependencies: [], hasOpenChildren: false },
+      triage: [{ decision: "queue", severity: "p1", triggerAt: 700, at: 780, autoQueued: true, machine: "m" }],
+    });
+    const normalTask = task({
+      ref: "issue:11",
+      claims: [],
+      issue: { open: true, labels: { "auto:queued": 800 }, dependencies: [], hasOpenChildren: false },
+    });
+    assert.equal(card(normalTask)!.bug, undefined);
+    // 排队列表排序与真实调度优先级一致（即使与其他列卡片混排也不受非传递比较影响）
+    const workingMiddle = card(task({ ref: "issue:20", claims: [{ id: 1, machine: "m", round: 1, fresh: true, since: 802, at: 802 }] }))!;
+    const sorted = visible([card(autoP1)!, card(normalTask)!, workingMiddle, manualBugCard, autoP0Card], { repo: "", machine: "", allDone: false }, NOW);
+    assert.deepEqual(sorted.filter((c) => c.column === "queued").map((c) => c.ref), ["issue:8", "issue:11", "issue:9", "issue:10"]);
   });
 });
 

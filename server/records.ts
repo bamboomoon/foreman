@@ -10,6 +10,7 @@ const base = z.object({
   ready: z.boolean(),
 });
 const run = z.object({ job: z.string(), name: z.string(), issue: z.number(), slot: time, head: z.string(), timeout: time });
+const triage = z.object({ issue: z.number(), title: z.string(), triggerAt: time, head: z.string(), timeout: time });
 
 const place = z.object({
   project: z.string(),
@@ -23,6 +24,10 @@ const place = z.object({
   run: run.optional(),
   /** 定时任务上次失败保留的工作区，下一次启动新运行前若干净则自动清理 */
   failedRun: z.object({ job: z.string(), slot: time, sessionId: z.string().optional() }).optional(),
+  /** Bug 自动分诊的工作区 */
+  triage: triage.optional(),
+  /** Bug 自动分诊上次失败保留的工作区，下次启动新分诊前若干净则自动清理 */
+  failedTriage: z.object({ issue: z.number(), triggerAt: time, sessionId: z.string().optional() }).optional(),
 });
 const session = z.object({
   /** 程序派的第一件活 */

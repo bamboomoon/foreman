@@ -72,6 +72,10 @@ const MUTANTS: Record<string, Core> = {
     ...core,
     plan: (tasks, me, limits) => core.plan(tasks, me, { ...limits, paused: false }),
   },
+  不按Bug分诊优先级排队: {
+    ...core,
+    plan: (tasks, me, limits) => core.plan(tasks.map((t) => ({ ...t, triage: undefined })), me, limits),
+  },
 };
 
 /** 次数上限很低时才容易走到 */

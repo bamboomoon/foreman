@@ -219,7 +219,7 @@ export class Desktop implements Handlers {
     const { repo, trunk, problems } = await inspect((r) => this.loader.connect(r), { dir });
     if (!repo || !trunk) throw new Error(problems.join("；"));
     this.teams.init(repo, trunk);
-    await this.saveProjects([...this.settings.machine.projects, { repo, dir, mode: "off", jobs: true }]);
+    await this.saveProjects([...this.settings.machine.projects, { repo, dir, mode: "off", jobs: true, triage: true }]);
     return { repo };
   }
 
@@ -243,6 +243,7 @@ export class Desktop implements Handlers {
       ...team.reviewers,
       ...team.reviewers.flatMap((r) => (r.fallback ? [r.fallback] : [])),
       ...(team.rework.enabled ? team.rework.rows.flatMap((r) => (r.session === "new" ? [r.agent] : [])) : []),
+      ...(team.triage.mode !== "off" ? [team.triage.agent, ...(team.triage.fallback ? [team.triage.fallback] : [])] : []),
     ];
     const known = new Set(providers.flatMap((p) => p.models.map((m) => `${p.value}/${m.value}`)));
     return [...new Set(used.map((a) => a.model))].filter((m) => !known.has(m)).map((m) => `本机没有模型 ${m}，先在开发流程里换一个`);

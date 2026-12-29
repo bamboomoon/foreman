@@ -1,4 +1,4 @@
-import type { Dependency, JournalEntry, Label, Ref, Task, Time, Verdict } from "../model.ts";
+import type { Dependency, JournalEntry, Label, Labels, Ref, Task, Time, TriageRecord, Verdict } from "../model.ts";
 import type { ClaimOffer } from "../ownership.ts";
 
 /** 一张单，加上执行动作需要的名字和分支。flow 只看 task。 */
@@ -23,6 +23,31 @@ export interface RunClaim {
   machine: string;
   /** 哪一次运行，就是该跑的时间 */
   slot: Time;
+}
+
+export interface TriageClaim {
+  /** 评论编号，递增 */
+  id: number;
+  machine: string;
+  /** 响应的入口标签打上时间（或重分诊时间） */
+  triggerAt: Time;
+}
+
+export interface TriageCandidate {
+  number: number;
+  title: string;
+  url: string;
+  open: boolean;
+  /** 命中配置的入口标签及其最近打上时间 */
+  entryLabels: Record<string, Time>;
+  /** 现有的 auto:* 标签 */
+  labels: Labels;
+  /** 历次分诊结论 */
+  triage: TriageRecord[];
+  /** 手动点击“重新分诊”时写下的时间 */
+  retriageAt?: Time;
+  /** 设置 Issue 或定时任务记录 Issue 不参与分诊 */
+  internal: boolean;
 }
 
 /** GitHub 和 GitLab 各实现一份，差异不出这一层 */
@@ -55,4 +80,11 @@ export interface Forge {
   createIssue(title: string, body: string): Promise<number>;
   /** 检查登录、读写权限和基准分支；不指定分支就用仓库的默认分支 */
   inspect(trunk?: string): Promise<{ trunk: string; problems: string[] }>;
+  /** 扫描带有任一入口标签的开放 Issue，用于 Bug 自动分诊 */
+  triageCandidates?(labels: string[]): Promise<TriageCandidate[]>;
+  /** 统计自 dayStart 起全项目由自动分诊放行入队的数量（含当天已关闭/合并的） */
+  triageDailyCount?(dayStart: Time): Promise<number>;
+  triageClaims?(number: number): Promise<TriageClaim[]>;
+  claimTriage?(number: number, machine: { id: string; name: string }, triggerAt: Time, text: string): Promise<void>;
+  triageResult?(number: number, record: TriageRecord, body: string): Promise<void>;
 }

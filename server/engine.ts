@@ -1,6 +1,6 @@
 import { cardOf, commandsOf, labelChange } from "./board.ts";
 import type { Board, Command } from "../shared/board.ts";
-import type { Job, PauseMode } from "../shared/settings.ts";
+import type { Job, PauseMode, TriageSettings } from "../shared/settings.ts";
 import { decide, holdsSlot, stageOf } from "./flow.ts";
 import type { Forge, Snapshot } from "./forge/forge.ts";
 import { isOurs } from "./forge/markers.ts";
@@ -13,6 +13,7 @@ import { Periodic } from "./periodic.ts";
 import { basePrompt, devPrompt, resultPrompt, reviewPrompt, reworkPrompt, tidyPrompt, verdictPrompt, type PromptContext } from "./prompts.ts";
 import { plan } from "./scheduler.ts";
 import type { Observed, Sessions } from "./sessions/sessions.ts";
+import { TriageRunner } from "./triage.ts";
 
 export interface Project {
   repo: string;
@@ -25,6 +26,9 @@ export interface Project {
   dryRun: boolean;
   pause: PauseMode;
   settings: FlowSettings;
+  triage?: TriageSettings;
+  /** 本机参不参与 Bug 自动分诊 */
+  joinTriage?: boolean;
   jobs: Job[];
   /** 本机参不参与抢定时任务 */
   joinJobs: boolean;
@@ -101,10 +105,12 @@ export class Engine {
   private readonly pausedTasks = new Map<string, number>();
 
   private readonly periodic: Periodic;
+  private readonly triage: TriageRunner;
 
   constructor(options: EngineOptions) {
     this.o = options;
     this.periodic = new Periodic({ log: options.log, now: Date.now, wait: () => this.claimed() });
+    this.triage = new TriageRunner({ log: options.log, now: Date.now, wait: () => this.claimed() });
   }
 
   /** 正在跑时再调用，会在跑完后补一轮 */
@@ -151,13 +157,17 @@ export class Engine {
         repo: p.repo, pause: p.pause, used: mine.filter((i) => i.project === p).length, ...(p.limit !== undefined && { limit: p.limit }),
         ...(p.dryRun && { trial: this.trials.get(p.repo) ?? {} }),
       })),
-      cards: items.flatMap((item) => cardOf(item, {
-        machine: machine.id,
-        now,
-        paused: pause === "all" || item.project.pause === "all",
-        draining: pause === "drain" ? "machine" : item.project.pause === "drain" ? "project" : undefined,
-        taskPaused: this.isTaskPaused(item),
-      }) ?? []),
+      cards: items.flatMap((item) => {
+        const activeTriage = item.snapshot.task.issue ? this.triage.viewOf(item.project.repo, Number(item.ref.split(":")[1])) : undefined;
+        return cardOf({ ...item, ...(activeTriage && { activeTriage }) }, {
+          machine: machine.id,
+          machineName: machine.name,
+          now,
+          paused: pause === "all" || item.project.pause === "all",
+          draining: pause === "drain" ? "machine" : item.project.pause === "drain" ? "project" : undefined,
+          taskPaused: this.isTaskPaused(item),
+        }) ?? [];
+      }),
       jobs: this.periodic.cards(projects, now),
       quotas,
     };
@@ -203,6 +213,12 @@ export class Engine {
   /** 手动向因额度用完而停住的单个会话发送“继续”（仅限本机归属） */
   async resumeQuota(repo: string, ref: Ref, session: string): Promise<void> {
     const project = this.projectOf(repo);
+    const activeTriage = ref.startsWith("issue:") ? this.triage.viewOf(repo, Number(ref.split(":")[1])) : undefined;
+    if (activeTriage?.quota && activeTriage.sessionId === session) {
+      await project.sessions.resume(session);
+      await this.look(project, ref);
+      return;
+    }
     const item = await this.read(project, ref);
     if (!item) throw new Error("读取不到这张单，稍后再试");
     this.seen.set(keyOf(item), item);
@@ -228,10 +244,15 @@ export class Engine {
     const project = this.projectOf(repo);
     const { task } = await project.forge.read(ref);
     if (!commandsOf(task).includes(command)) throw new Error("这张单刚刚变了，看一下最新状态再操作");
-    if (command === "close") await project.forge.closeIssue(Number(ref.split(":")[1]));
+    const issueNum = Number(ref.split(":")[1]);
+    if (command === "close") await project.forge.closeIssue(issueNum);
     else {
+      if (command === "retriage") {
+        const at = String(Date.now());
+        await project.forge.note(issueNum, "retriage", at, "已请求重新进行 Bug 自动分诊。");
+      }
       const { target, add, remove } = labelChange(task, command);
-      await project.forge.label(target === "issue" ? Number(ref.split(":")[1]) : task.pr!.number, add, remove);
+      await project.forge.label(target === "issue" ? issueNum : task.pr!.number, add, remove);
     }
     await this.look(project, ref);
   }
@@ -304,6 +325,26 @@ export class Engine {
     await each(items, 4, (item) => this.guard(item, () => this.advance(item, granted.has(keyOf(item)), items)));
     this.reportPlans();
     await each(setup.projects, 4, async (project) => {
+      if (project.triage) {
+        try {
+          await this.triage.round(
+            {
+              repo: project.repo,
+              trunk: project.trunk,
+              dryRun: project.dryRun,
+              pause: project.pause,
+              triage: project.triage,
+              joinTriage: project.joinTriage ?? true,
+              settings: project.settings,
+              forge: project.forge,
+              sessions: project.sessions,
+            },
+            { machine: setup.machine, pause: setup.pause, quota: quotaOf(items) },
+          );
+        } catch (error) {
+          this.o.log(`${project.repo} Bug 自动分诊失败：${messageOf(error)}`);
+        }
+      }
       try {
         await this.periodic.round(project, { machine: setup.machine, pause: setup.pause });
       } catch (error) {

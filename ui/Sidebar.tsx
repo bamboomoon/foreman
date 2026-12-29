@@ -1,14 +1,14 @@
 import { ActionIcon, Badge, Divider, Group as Row, Menu, NavLink, Progress, ScrollArea, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconAlertTriangle, IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
+import { IconAlertTriangle, IconBan, IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
 import appIcon from "../assets/icon.svg";
 import type { Card, Column } from "../shared/board.ts";
 import type { DesktopState } from "../shared/desktop.ts";
 import type { PauseMode } from "../shared/settings.ts";
 import type { View } from "./App.tsx";
 import { api, useAction } from "./api.ts";
-import { GROUPS, shortName, TOOLS } from "./model.ts";
+import { GROUPS, MAIN_GROUPS, shortName, TOOLS } from "./model.ts";
 
-const ICONS = { attention: IconBell, working: IconProgress, queued: IconClock, done: IconCircleCheck };
+const ICONS: Record<Column, typeof IconBell> = { attention: IconBell, working: IconProgress, queued: IconClock, done: IconCircleCheck, skipped: IconBan };
 
 export function Sidebar({ state, cards, view, setView }: { state: DesktopState; cards: Card[]; view: View; setView(view: View): void }) {
   const { busy, run } = useAction();
@@ -20,7 +20,9 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
 
   const item = (group?: Column) => {
     const Icon = group ? ICONS[group] : IconInbox;
-    const n = cards.filter((c) => !group || c.column === group).length;
+    const n = group === "skipped"
+      ? board.cards.filter((c) => c.column === "skipped").length
+      : cards.filter((c) => (!group ? c.column !== "skipped" : c.column === group)).length;
     const active = view.at === "tickets" && view.group === group;
     return (
       <NavLink
@@ -74,7 +76,8 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
       <ScrollArea flex={1} scrollbarSize={5}>
         <Stack gap={2}>
           {item()}
-          {(Object.keys(GROUPS) as Column[]).map(item)}
+          {MAIN_GROUPS.map(item)}
+          {board.cards.some((c) => c.column === "skipped") ? item("skipped") : null}
           {board.jobs.length ? (
             <>
               <Divider my={6} mx={6} color="var(--line)" />

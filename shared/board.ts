@@ -2,11 +2,11 @@
 import { z } from "zod";
 import { pauseModeSchema } from "./settings.ts";
 
-const columnSchema = z.enum(["queued", "working", "attention", "done"]);
+const columnSchema = z.enum(["queued", "working", "attention", "done", "skipped"]);
 export type Column = z.output<typeof columnSchema>;
 
 /** 都等同于人改标签或关单 */
-export const commandSchema = z.enum(["continue", "stop", "close", "unqueue", "release"]);
+export const commandSchema = z.enum(["continue", "stop", "close", "unqueue", "release", "approve", "skip", "retriage"]);
 export type Command = z.output<typeof commandSchema>;
 
 export const STAGES = ["开发", "CI", "审核", "可以合并"] as const;
@@ -63,6 +63,21 @@ const cardSchema = z.object({
   /** 返工可以回到哪些会话，两个以上才给选 */
   writers: z.array(z.object({ id: z.string(), title: z.string(), model: z.string(), current: z.boolean() })),
   commands: z.array(commandSchema),
+  /** Bug 单标识（带 auto:qa / auto:bug 或经历过自动分诊），全生命周期保留便于与普通任务单区分 */
+  bug: z.object({
+    severity: z.enum(["p0", "p1", "p2", "low"]).optional(),
+    auto: z.boolean().optional(),
+  }).optional(),
+  /** 排队卡片的调度优先级档位（与 scheduler 一致：0 继续、2 自动 P0、3 人工单、4 自动 P1） */
+  queueRank: z.number().optional(),
+  /** Bug 自动分诊相关展示信息 */
+  triage: z.object({
+    state: z.enum(["triaging", "pending", "skipped", "queued"]),
+    severity: z.enum(["p0", "p1", "p2", "low"]).optional(),
+    decision: z.enum(["queue", "ask", "skip"]).optional(),
+    reason: z.string().optional(),
+    report: z.string().optional(),
+  }).optional(),
 });
 export type Card = z.output<typeof cardSchema>;
 

@@ -29,7 +29,7 @@ export function App() {
     setView(next);
     return true;
   };
-  const show = (id: string) => { if (go({ at: "tickets" })) setOpen(id); };
+  const show = (id: string, group?: Column) => { if (go({ at: "tickets", ...(group && { group }) })) setOpen(id); };
   // 通知和托盘随时会来，要用最新的 go
   useEffect(() => window.foreman.onOpen((at) => show(idOf(at))));
 
@@ -45,9 +45,9 @@ export function App() {
   });
 
   const group = view.at === "tickets" ? view.group : undefined;
-  const cards = visible(board.cards, { repo: "", machine: "", allDone: group === "done" }, Date.now());
+  const cards = visible(board.cards, { repo: "", machine: "", allDone: group === "done", includeSkipped: group === "skipped" }, Date.now());
   const shown = cards.filter((c) => !group || c.column === group);
-  const order: Column[] = ["attention", "working", "queued", "done"];
+  const order: Column[] = ["attention", "working", "queued", "done", "skipped"];
   const first = order.flatMap((column) => shown.filter((c) => c.column === column))[0];
   const card = shown.find((c) => idOf(c) === open) ?? first;
   const project = view.at === "project" ? projects.find((p) => p.repo === view.repo) : undefined;
@@ -81,7 +81,7 @@ export function App() {
       <Spotlight
         shortcut="mod + K" nothingFound="没有找到" highlightQuery scrollable maxHeight={420}
         searchProps={{ leftSection: <IconSearch size={18} />, placeholder: "搜索编号、标题或项目" }}
-        actions={board.cards.map((c) => ({ id: idOf(c), label: c.title, description: `${c.repo} #${c.number} · ${statusOf(c)}`, onClick: () => show(idOf(c)) }))}
+        actions={board.cards.map((c) => ({ id: idOf(c), label: c.title, description: `${c.repo} #${c.number} · ${statusOf(c)}`, onClick: () => show(idOf(c), c.column === "skipped" ? "skipped" : undefined) }))}
       />
     </div>
   );

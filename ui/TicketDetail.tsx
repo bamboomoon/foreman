@@ -1,10 +1,10 @@
-import { ActionIcon, Alert, Button, Center, Collapse, Group as Row, Menu, Modal, ScrollArea, Select, Stack, Stepper, Text, Textarea, Timeline, Title, Tooltip, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Button, Center, Collapse, Group as Row, Menu, Modal, ScrollArea, Select, Stack, Stepper, Text, Textarea, Timeline, Title, Tooltip, UnstyledButton } from "@mantine/core";
 import { IconAlertTriangle, IconBrandGithub, IconCheck, IconChevronRight, IconCode, IconDots, IconExternalLink, IconFlag, IconGitMerge, IconInfoCircle, IconLoader2, IconMessageQuestion, IconPlayerPause, IconPlayerPlay, IconRotateClockwise, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import { STAGES, type Card, type Command, type TicketEvent } from "../shared/board.ts";
 import { whenText } from "../shared/format.ts";
 import { api, openSession, openUrl, useAction } from "./api.ts";
-import { ACTIONS } from "./model.ts";
+import { ACTIONS, bugBadgeOf } from "./model.ts";
 import { InfoTip, Panel, Setting } from "./parts.tsx";
 
 const LOOK: Record<TicketEvent["kind"], { icon: typeof IconCheck; color: string }> = {
@@ -23,18 +23,20 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
   const [asking, setAsking] = useState<Command>();
   const { busy, run } = useAction();
   if (!card) return <main className="page"><div className="drag" /><Center flex={1}><Text size="sm" c="dimmed">选择一张单子</Text></Center></main>;
-  const { repo, ref, column, stages, events, pr, machine, hints, plan, writers, paused, quota } = card;
+  const { repo, ref, column, stages, events, pr, machine, hints, plan, writers, paused, quota, triage, bug } = card;
+  const badge = bugBadgeOf(bug);
   const at = stages.findIndex((s) => s.state !== "done");
   const send = (command: Command) => run(async () => { await api.command(repo, ref, command); await reload(); }, "已经执行");
-  const canPause = column === "working" && machine?.mine === true && plan === undefined;
+  const isTriageCard = triage?.state === "triaging" || triage?.state === "pending" || triage?.state === "skipped";
+  const canPause = column === "working" && !isTriageCard && machine?.mine === true && plan === undefined;
   const togglePause = () => run(async () => { await api.setTaskPaused(repo, ref, !paused); await reload(); }, paused ? "单子已恢复" : "单子已暂停");
   const resumeQuota = (id: string) => run(async () => { await api.resumeQuota(repo, ref, id); await reload(); }, "已发送继续，会话续跑中");
-  // 待处理时，“继续”在答复框里
-  const menu = card.commands.filter((c) => c !== "continue" || column === "done");
+  // 待处理时，“继续”在答复框里；分诊卡片的主操作也在正文区展示
+  const menu = card.commands.filter((c) => (c !== "continue" || column === "done") && !(isTriageCard && ["approve", "skip", "retriage"].includes(c)));
   const session = (events.find((e) => e.kind === "running") ?? events.find((e) => e.session))?.session;
-  const queueHint = card.step.startsWith("等名额")
+  const queueHint = card.step.includes("等名额")
     ? `${total === undefined ? "" : `本机并发上限 ${total} 张，`}有空位会自动开始`
-    : card.step.startsWith("等")
+    : card.step.includes("等")
       ? "前置单完成后自动开始，新分支会包含其提交"
       : "在 Issue 里改好后会自动继续";
 
@@ -44,9 +46,12 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
         <div className="drag" style={{ height: 10 }} />
         <Row justify="space-between" wrap="nowrap" align="center" gap={16}>
           <div className="text" style={{ minWidth: 0 }}>
-            <Text size="xs" c="dimmed" mb={2}>
-              {[`${repo} #${card.number}`, ...(pr ? [`PR #${pr.number}`] : []), ...(machine ? [machine.mine ? "本机" : machine.name] : [])].join(" · ")}
-            </Text>
+            <Row gap={6} wrap="nowrap" mb={2}>
+              {badge ? <Badge size="xs" variant="light" color={badge.color} tt="none" style={{ flex: "none" }}>{badge.label}</Badge> : null}
+              <Text size="xs" c="dimmed" truncate>
+                {[`${repo} #${card.number}`, ...(pr ? [`PR #${pr.number}`] : []), ...(machine ? [machine.mine ? "本机" : machine.name] : [])].join(" · ")}
+              </Text>
+            </Row>
             <Title order={2} fz={19} lh={1.3} lineClamp={1}>{card.title}</Title>
           </div>
           <Row gap={6} wrap="nowrap" style={{ flex: "none" }}>
@@ -108,7 +113,14 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
                   <Text size="sm" fw={600}>{card.step}</Text>
                   <InfoTip label={queueHint} />
                 </Row>
-                <Text size="xs" c="dimmed">排队中</Text>
+                <Text size="xs" c="dimmed">{bug?.auto ? "自动分诊放行" : bug ? "Bug 单" : "任务单"}</Text>
+              </Row>
+            ) : isTriageCard ? (
+              <Row justify="space-between" wrap="nowrap">
+                <Text size="sm" fw={600}>{card.step}</Text>
+                <Text size="xs" c="dimmed">
+                  {triage.state === "triaging" ? "自动分诊中" : triage.state === "pending" ? "待你拍板" : "已跳过"}
+                </Text>
               </Row>
             ) : (
               <Stepper active={at < 0 ? stages.length : at} size="xs" iconSize={24} color="teal" completedIcon={<IconCheck size={14} />}>
@@ -126,7 +138,17 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
             )}
           </Panel>
 
-          {column === "attention" ? <Answer card={card} reload={reload} /> : null}
+          {column === "queued" && triage?.report ? (
+            <Panel title="分诊说明" padded>
+              <Text size="sm" className="text report">{triage.report}</Text>
+            </Panel>
+          ) : null}
+
+          {triage?.state === "pending" || triage?.state === "skipped" ? (
+            <TriageDecision card={card} busy={busy} onCommand={(c) => void send(c)} />
+          ) : column === "attention" ? (
+            <Answer card={card} reload={reload} />
+          ) : null}
 
           {column === "done" ? (
             <Alert
@@ -193,6 +215,38 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
         </Row>
       </Modal>
     </main>
+  );
+}
+
+function TriageDecision({ card: { step, report, commands, plan, triage }, busy, onCommand }: { card: Card; busy: boolean; onCommand(c: Command): void }) {
+  const skipped = triage?.state === "skipped";
+  return (
+    <section className="ask" aria-label={skipped ? "已跳过不修" : "需要你决定"}>
+      <Row gap={6} mb={6}>
+        <Text fw={650} c={skipped ? "dimmed" : "var(--warn)"} size="sm">{step}</Text>
+        <InfoTip label={skipped ? "判定为低性价比并已沉淀为拒修判例；随时可以入队修复或重新分诊。" : "入队修复会按人工排队优先级进入开发；跳过不修会保留 Issue 开放并沉淀为拒修判例。"} />
+      </Row>
+      {report ? (
+        <Text size="sm" className="text report" mb={12}>{report}</Text>
+      ) : (
+        <Text size="sm" className="text" mb={12}>完整分诊说明见 GitHub Issue 评论。</Text>
+      )}
+      {plan === undefined && commands.length ? (
+        <Row justify="flex-end" gap={8}>
+          {commands.includes("retriage") ? (
+            <Button size="xs" variant="subtle" color="gray" disabled={busy} onClick={() => onCommand("retriage")}>重新分诊</Button>
+          ) : null}
+          {commands.includes("skip") ? (
+            <Button size="xs" variant="default" disabled={busy} onClick={() => onCommand("skip")}>跳过不修</Button>
+          ) : null}
+          {commands.includes("approve") ? (
+            <Button size="xs" color="indigo" loading={busy} onClick={() => onCommand("approve")}>入队修复</Button>
+          ) : null}
+        </Row>
+      ) : (
+        <Text size="xs" c="dimmed">只读试跑不可操作</Text>
+      )}
+    </section>
   );
 }
 

@@ -12,6 +12,7 @@ import { JobSettings } from "./JobSettings.tsx";
 import { Machine, MODES } from "./Machine.tsx";
 import { Count, InfoTip, Panel, Setting } from "./parts.tsx";
 import { Prompt } from "./Prompt.tsx";
+import { TriageSettings } from "./TriageSettings.tsx";
 
 type Ready = Extract<TeamState, { status: "ready" }>;
 interface Props { project: ProjectEntry; state: DesktopState; reload(): Promise<void>; setDirty(dirty: boolean): void }
@@ -184,6 +185,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
             {step("审核", reviewers.length ? `${reviewers.length} 个` : "不审核", ["reviewers"])}
             {step("修改", rework.enabled ? `最多 ${rework.rows.length} 次` : "关闭", ["rework"])}
             {step("收尾", "手动合并")}
+            {step("Bug 分诊", draft.triage.mode === "off" ? "关闭" : draft.triage.mode === "suggest" ? "仅建议" : `自动 · ${draft.triage.dailyLimit}/天`, ["triage"])}
             {step("定时任务", draft.jobs.length ? `${draft.jobs.filter((j) => j.enabled).length}/${draft.jobs.length}` : "无", ["jobs"])}
             {step("本机", MODES.find((m) => m.value === project.mode)!.label)}
           </Tabs.List>
@@ -352,6 +354,10 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                 <Panel title="合并后清理" hint="Foreman 不会自动合并 PR，合并或关闭后按以下规则清理。">
                   <Setting label="归档工作树" hint="PR 合并或关闭后归档；有未推送代码时不归档"><Switch aria-label="归档工作树" checked={draft.archive} onChange={(e) => set({ archive: e.currentTarget.checked })} /></Setting>
                 </Panel>
+              </Tabs.Panel>
+
+              <Tabs.Panel value="Bug 分诊">
+                <TriageSettings triage={draft.triage} fallbackAgent={dev} errors={errors} onChange={(triage) => set({ triage })} />
               </Tabs.Panel>
 
               <Tabs.Panel value="定时任务">

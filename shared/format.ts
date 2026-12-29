@@ -17,6 +17,7 @@ export function duration(ms: number): string {
 
 export function timeText({ column, since, until }: Pick<Card, "column" | "since" | "until">, now: number): string {
   if (column === "queued") return `排了 ${duration(now - since)}`;
+  if (column === "skipped") return `${duration(now - since)}前跳过`;
   if (column === "done" && until !== undefined) return `用了 ${duration(until - since)}，${duration(now - until)}前完成`;
   return `已用 ${duration(now - since)}`;
 }
@@ -33,21 +34,30 @@ export function whenText(at: number, now: number): string {
 
 /** 只读试跑读得怎么样 */
 export function trialText({ readAt, error }: NonNullable<Board["projects"][number]["trial"]>, cards: Card[], now: number): { text: string; tone: "muted" | "success" | "danger" } {
-  const count = cards.filter((c) => c.column !== "done").length;
+  const count = cards.filter((c) => c.column !== "done" && c.column !== "skipped").length;
   const read = readAt === undefined ? "" : `${whenText(readAt, now)} 读到 ${count} 张没做完的单，什么都没改`;
   if (error) return { text: [`没读成功：${error}`, read && `上次 ${read}`].filter(Boolean).join("。"), tone: "danger" };
   return read ? { text: read, tone: "success" } : { text: "正在读…", tone: "muted" };
 }
 
-export interface Filter { repo: string; machine: string; allDone: boolean }
+export interface Filter { repo: string; machine: string; allDone: boolean; includeSkipped?: boolean }
 
-export function visible(cards: Card[], { repo, machine, allDone }: Filter, now: number): Card[] {
+const COLUMN_ORDER: Record<Card["column"], number> = { attention: 0, working: 1, queued: 2, done: 3, skipped: 4 };
+
+export function visible(cards: Card[], { repo, machine, allDone, includeSkipped = false }: Filter, now: number): Card[] {
   return cards
     .filter((c) => !repo || c.repo === repo)
     // 还没有机器的单，选了机器也显示：哪台都可能接
     .filter((c) => !machine || !c.machine || c.machine.name === machine)
+    .filter((c) => includeSkipped || c.column !== "skipped")
     .filter((c) => allDone || c.column !== "done" || now - (c.until ?? c.since) < RECENT)
-    .sort((a, b) => (a.column === "done" ? (b.until ?? b.since) - (a.until ?? a.since) : a.since - b.since));
+    .sort((a, b) => {
+      const col = COLUMN_ORDER[a.column] - COLUMN_ORDER[b.column];
+      if (col !== 0) return col;
+      if (a.column === "done" || a.column === "skipped") return (b.until ?? b.since) - (a.until ?? a.since);
+      if (a.column === "queued") return (a.queueRank ?? 3) - (b.queueRank ?? 3) || a.since - b.since;
+      return a.since - b.since;
+    });
 }
 
 /** 模型和思考档位，没选档位就只写模型 */

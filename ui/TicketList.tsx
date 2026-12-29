@@ -1,7 +1,7 @@
-import { Alert, Group as Row, Kbd, ScrollArea, Text, Tooltip, UnstyledButton } from "@mantine/core";
+import { Alert, Badge, Group as Row, Kbd, ScrollArea, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
 import type { Card, Column } from "../shared/board.ts";
-import { GROUPS, idOf, shortName, statusOf, timeOf } from "./model.ts";
+import { bugBadgeOf, GROUPS, idOf, shortName, statusOf, timeOf } from "./model.ts";
 
 const MAC = navigator.platform.startsWith("Mac");
 
@@ -25,12 +25,16 @@ export function TicketList({ cards, readAt, warnings, open, setOpen, search }: {
             </Row>
             {own.map((c) => {
               const active = idOf(c) === open || undefined;
+              const badge = bugBadgeOf(c.bug);
               return (
                 <UnstyledButton key={idOf(c)} className="row" data-active={active} aria-current={active} onClick={() => setOpen(idOf(c))}>
-                  <Text size="sm" fw={600} lh={1.35} lineClamp={2}>{c.title}</Text>
+                  <Row justify="space-between" align="flex-start" wrap="nowrap" gap={6}>
+                    <Text size="sm" fw={600} lh={1.35} lineClamp={2} style={{ minWidth: 0 }}>{c.title}</Text>
+                    {badge ? <Badge size="xs" variant="light" color={badge.color} tt="none" style={{ flex: "none", marginTop: 2 }}>{badge.label}</Badge> : null}
+                  </Row>
                   <Row justify="space-between" wrap="nowrap" gap={8} mt={5}>
                     <Text size="xs" c={group === "attention" ? "var(--warn)" : "dimmed"} truncate>{statusOf(c)}</Text>
-                    {group === "working" ? (
+                    {group === "working" && c.triage?.state !== "triaging" ? (
                       <Tooltip label={c.stages.map((s) => s.state).join(" / ")} disabled>
                         <span className="steps" aria-hidden>{c.stages.map((s, i) => <span key={i} data-state={s.state} />)}</span>
                       </Tooltip>

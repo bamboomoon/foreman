@@ -2,7 +2,7 @@
 
 const IGNORE = "<!-- foreman:ignore -->\n**【Foreman 运行记录，不是任务内容，会话请忽略】**";
 
-export type MarkerKind = "claim" | "journal" | "verdict" | "note" | "run" | "job";
+export type MarkerKind = "claim" | "journal" | "verdict" | "note" | "run" | "job" | "triage" | "triage-claim";
 
 export function marker(kind: MarkerKind, data: unknown): string {
   // JSON 里的 > 转义，避免提前结束 HTML 注释
@@ -21,6 +21,14 @@ export function readable(kind: MarkerKind, data: unknown, text: string): string 
 
 export function isOurs(body: string): boolean {
   return body.startsWith("<!-- foreman:");
+}
+
+/** 取出 ignored() 评论里给用户看的文字 */
+export function ignoredBody(body: string): string {
+  return body
+    .replace(/^<!-- foreman:ignore -->\r?\n\*\*【Foreman 运行记录[^】]*】\*\*\s*/, "")
+    .replace(/\s*<!-- foreman:[\w-]+ [\s\S]*? -->\s*$/, "")
+    .trim();
 }
 
 export function readMarker<T>(body: string, kind: MarkerKind): T | undefined {

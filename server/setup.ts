@@ -94,6 +94,8 @@ export class Loader {
         dryRun: entry.mode !== "on",
         pause: team.pause,
         settings: flowSettings(team),
+        triage: team.triage,
+        joinTriage: entry.triage,
         jobs: team.jobs,
         joinJobs: entry.jobs,
         prompts: (() => {

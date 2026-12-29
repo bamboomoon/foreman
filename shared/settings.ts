@@ -1,7 +1,7 @@
 /** 设置的样子和默认值，后台和设置页共用。 */
 import { z } from "zod";
 import { unknownJobPlaceholders, validTimezone } from "./jobs.ts";
-import { unknownPlaceholders } from "./prompts.ts";
+import { unknownPlaceholders, unknownTriagePlaceholders } from "./prompts.ts";
 
 const minutes = (value: number) => z.number("要填数字").positive("要大于 0").default(value);
 
@@ -16,6 +16,11 @@ const agent = z.object({
 const prompt = z
   .string()
   .refine((text) => unknownPlaceholders(text).length === 0, { error: (issue) => `不认识的占位符：${unknownPlaceholders(String(issue.input)).join("、")}` })
+  .optional();
+
+const triagePrompt = z
+  .string()
+  .refine((text) => unknownTriagePlaceholders(text).length === 0, { error: (issue) => `不认识的占位符：${unknownTriagePlaceholders(String(issue.input)).join("、")}` })
   .optional();
 
 const reworkRow = z.discriminatedUnion("session", [z.object({ session: z.literal("original") }), z.object({ session: z.literal("new"), agent })]);
@@ -47,6 +52,23 @@ export type Job = z.output<typeof job>;
 
 export const pauseModeSchema = z.enum(["off", "drain", "all"]);
 export type PauseMode = z.output<typeof pauseModeSchema>;
+
+export const triageModeSchema = z.enum(["off", "suggest", "auto"]);
+export type TriageMode = z.output<typeof triageModeSchema>;
+
+const triage = z.object({
+  mode: triageModeSchema.default("off"),
+  labels: z.array(z.string().trim().min(1, "标签不能为空")).min(1, "至少填一个入口标签").default(["auto:qa", "auto:bug"]),
+  dailyLimit: z.number("要填数字").int("要填整数").positive("要大于 0").default(3),
+  timezone: z.string().refine(validTimezone, "不认识的时区").default("Asia/Shanghai"),
+  agent: agent.default(agy("gemini-4-carbon", "high")),
+  fallback: agent.extend({ prompt: triagePrompt }).optional(),
+  prompt: triagePrompt,
+  timeoutMinutes: minutes(30),
+  /** 首次启用或重启分诊的时间（由程序自动记录），只处理晚于它的入口标签 */
+  since: z.number().default(0),
+});
+export type TriageSettings = z.output<typeof triage>;
 
 function migratePause(raw: unknown): unknown {
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -94,6 +116,7 @@ const teamBase = z.object({
   retries: z.number("要填数字").int("要填整数").nonnegative("不能小于 0").default(1),
   asks: z.number("要填数字").int("要填整数").nonnegative("不能小于 0").default(3),
   archive: z.boolean().default(true),
+  triage: triage.prefault({}),
   jobs: z.array(job).refine((all) => new Set(all.map((j) => j.id)).size === all.length, "任务编号重复").default([]),
 });
 
@@ -113,6 +136,8 @@ const project = z.object({
   limit: z.number().int().positive().optional(),
   /** 参不参与抢定时任务 */
   jobs: z.boolean().default(true),
+  /** 参不参与 Bug 自动分诊 */
+  triage: z.boolean().default(true),
   /** off：不管这个项目；dry：只记录打算做什么；on：启用 */
   mode: z.enum(["off", "dry", "on"]).default("off"),
 });

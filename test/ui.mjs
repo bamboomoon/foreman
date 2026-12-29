@@ -90,6 +90,24 @@ try {
     await see("等名额，继续处理");
     assert.deepEqual(calls("answer"), [["o/web", "issue:1", "先减后折"]]);
   });
+  await step("Bug 分诊待拍板一键入队、排队 Bug 徽标排序与已跳过独立视图", async () => {
+    // 主列表默认不混入已跳过单
+    assert.equal(await ev(`document.body.innerText.includes("连点十次控制台警告")`), false);
+    // 排队中自动放行 P0 Bug 显示 Bug P0 徽标，排在普通任务单“按销量排序”前面，详情展示分诊说明
+    await see("Bug P0");
+    assert.equal(await ev(`document.body.innerText.indexOf("提交表单白屏崩溃") < document.body.innerText.indexOf("按销量排序")`), true);
+    await click("提交表单白屏崩溃");
+    await see("分诊说明");
+    await see("主干核实必现空指针崩溃");
+    await click("按钮间距偏大");
+    await see("偏离设计稿 4px");
+    await click("入队修复");
+    await see("已经执行");
+    assert.deepEqual(calls("command").at(-1), ["o/web", "issue:6", "approve"]);
+    await click("已跳过", "nav button");
+    await see("连点十次控制台警告");
+    await click("全部", "nav button");
+  });
   await step("打开正在跑的会话", async () => {
     await click("登录提示");
     await click("打开会话");
@@ -120,7 +138,7 @@ try {
     await click("换一台机器做", "[role=menuitem]");
     await click("换一台机器做", "[role=dialog] button");
     await see("这张单刚刚变了");
-    assert.deepEqual(calls("command"), [["o/web", "issue:2", "release"]]);
+    assert.deepEqual(calls("command").at(-1), ["o/web", "issue:2", "release"]);
   });
   await step("改选会话", async () => {
     await click("开发（sonnet）", "input");
@@ -171,6 +189,17 @@ try {
     await see("要填数字");
     assert.ok(await ev(`[...document.querySelectorAll("button")].find((b) => b.innerText === "保存").disabled`));
     await click("放弃修改");
+  });
+  await step("配置 Bug 自动分诊并保存", async () => {
+    await click("Bug 分诊", "[role=tab]");
+    await ev(`[...document.querySelectorAll("input[type=radio]")].find((r) => r.value === "auto").click()`);
+    await fill("每日自动放行上限", "5");
+    await click("保存");
+    await see("已保存");
+    const savedTriage = calls("saveTeam").at(-1)[2].triage;
+    assert.equal(savedTriage.mode, "auto");
+    assert.equal(savedTriage.dailyLimit, 5);
+    assert.deepEqual(savedTriage.labels, ["auto:qa", "auto:bug"]);
   });
   await step("添加和修改定时任务", async () => {
     await click("定时任务", "[role=tab]");

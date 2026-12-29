@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { firstError, teamSchema, type Team } from "../shared/settings.ts";
 import type { Forge } from "./forge/forge.ts";
 import { completeJobs, createRecordIssue } from "./periodic.ts";
+import { completeTriage } from "./triage.ts";
 
 export type TeamState = { status: "ready"; revision: string; values: Team } | { status: "invalid"; revision: string; error: string };
 export type SaveResult = { status: "saved"; revision: string; values: Team } | { status: "conflict" };
@@ -73,8 +74,11 @@ export class TeamStore {
     const before = await this.read(repo, issue, forge);
     if (before.revision !== revision) return { status: "conflict" };
     // 没有设置 Issue 时只能只读试跑，不往平台上建东西
-    const jobs = await completeJobs(values.jobs, before.status === "ready" ? before.values.jobs : [], issue === undefined ? undefined : createRecordIssue(forge), Date.now());
-    const saved = { ...values, jobs };
+    const now = Date.now();
+    const prev = before.status === "ready" ? before.values : undefined;
+    const jobs = await completeJobs(values.jobs, prev?.jobs ?? [], issue === undefined ? undefined : createRecordIssue(forge), now);
+    const triage = completeTriage(values.triage, prev?.triage, now);
+    const saved = { ...values, jobs, triage };
     const body = renderTeam(saved);
     if (issue !== undefined) await forge.setIssueBody(issue, body);
     this.keep(repo, body);

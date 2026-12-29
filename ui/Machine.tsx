@@ -53,6 +53,9 @@ export function Machine({ project, state, reload, locked = false }: { project: P
         <Setting label="参与定时任务" hint="关掉后，这台机器不去抢定时任务">
           <Switch aria-label="参与定时任务" checked={project.jobs} disabled={busy} onChange={(e) => { const jobs = e.currentTarget.checked; act(() => save({ ...project, jobs })); }} />
         </Setting>
+        <Setting label="参与 Bug 自动分诊" hint="关掉后，这台机器不去抢 Bug 自动分诊">
+          <Switch aria-label="参与 Bug 自动分诊" checked={project.triage} disabled={busy} onChange={(e) => { const triage = e.currentTarget.checked; act(() => save({ ...project, triage })); }} />
+        </Setting>
       </Panel>
 
       <Panel title="团队设置 Issue" hint={`全队共用的流程配置存在 ${repo} 的一张 Issue 里，请勿关闭或手动修改。`}>

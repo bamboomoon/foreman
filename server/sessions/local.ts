@@ -6,7 +6,7 @@ import type { Agent, Ref, Session, Time } from "../model.ts";
 import { currentClaim } from "../ownership.ts";
 import type { BaseRecord, PlaceRecord, Records } from "../records.ts";
 import type { Place, Tool, ToolSession } from "../tools/tool.ts";
-import type { Launch, LocalRun, Observed, RunMark, Sessions } from "./sessions.ts";
+import type { Launch, LocalRun, LocalTriage, Observed, RunMark, Sessions, TriageMark } from "./sessions.ts";
 import { readTranscript, type Entry } from "./transcript.ts";
 
 interface Found { record: PlaceRecord; place: Place }
@@ -118,7 +118,7 @@ export class LocalSessions implements Sessions {
       if (!branch) continue;
       for (const session of await this.tool.sessions(id)) {
         const ref = firstKey(await this.entries(session), (m) => this.keyOf(m))?.split("/")[0];
-        if (!ref || ref.startsWith("job:")) continue;
+        if (!ref || ref.startsWith("job:") || ref.startsWith("triage:")) continue;
         found.push({ project: this.project, branch, id, ref });
         break;
       }
@@ -417,9 +417,84 @@ export class LocalSessions implements Sessions {
       }
     }
   }
+
+  // ---- Bug 自动分诊 ----
+
+  async triages(): Promise<LocalTriage[]> {
+    const own = (await this.found()).filter((f) => f.record.triage);
+    return Promise.all(own.map(async ({ record, place }): Promise<LocalTriage> => {
+      const mark = record.triage!;
+      const listed = await this.tool.sessions(place.id);
+      const quota: Record<string, Time> = {};
+      const sessions: Session[] = [];
+      for (const tool of listed) {
+        const { session, account, quotaUntil } = await this.session(tool);
+        if (account && quotaUntil !== undefined) quota[account] = Math.max(quota[account] ?? 0, quotaUntil);
+        if (session.turns.some((t) => t.key.startsWith(`${triageKey(mark)}/`))) sessions.push(session);
+      }
+      const view = { sessions: Object.fromEntries(listed.map((tool) => [tool.id, { title: tool.title, model: tool.model }])) };
+      return { mark, workspaceId: place.id, sessions, quota, clean: await new Git(place.dir).isClean(record.branch), view };
+    }));
+  }
+
+  async startTriage(
+    mark: TriageMark,
+    branch: string,
+    launch: { key: string; agent: Agent; title: string; text: string; fallbackReason?: "quota" | "failed" },
+  ): Promise<void> {
+    await this.cleanupFailedTriages();
+    const existing = (await this.found()).find((f) => f.record.branch === branch);
+    const { place } = existing ?? (await this.open(
+      { project: this.project, branch, triage: mark },
+      { key: `${triageKey(mark)}/workspace`, title: `#${mark.issue} 分诊 ${mark.title}`, from: this.trunk },
+    ));
+    await this.launch(place, launch);
+  }
+
+  async sendTriage(session: string, key: string, text: string): Promise<void> {
+    await this.dispatch(session, key, text);
+  }
+
+  async settleTriage({ mark, workspaceId, sessions, clean }: LocalTriage, options?: { keep?: boolean }): Promise<void> {
+    const found = (await this.found()).find((f) => f.place.id === workspaceId);
+    if (!found) return;
+    const prefix = this.prefix + triageKey(mark);
+    if (options?.keep) {
+      delete found.record.triage;
+      const last = sessions.at(-1);
+      found.record.failedTriage = { issue: mark.issue, triggerAt: mark.triggerAt, ...(last?.id && { sessionId: last.id }) };
+      for (const id of Object.keys(this.records.data.sent)) if (id.startsWith(prefix)) delete this.records.data.sent[id];
+      this.records.save();
+      return;
+    }
+    if (clean) await this.close(found, triageKey(mark));
+    else this.records.forget(found.record, [], prefix);
+  }
+
+  /** 下一次启动分诊前，把上次失败留下的干净分诊工作区自动归档清理 */
+  private async cleanupFailedTriages(): Promise<void> {
+    const places = await this.tool.places();
+    const stale = this.records.data.places.filter((r) => r.project === this.project && r.failedTriage);
+    for (const record of stale) {
+      const place = places.find((p) => p.id === record.id);
+      const { issue, triggerAt } = record.failedTriage!;
+      const prefix = `${this.prefix}triage:${issue}/${triggerAt}`;
+      if (!place) {
+        this.records.forget(record, [], prefix);
+        continue;
+      }
+      if (await new Git(place.dir).isClean(record.branch)) {
+        await this.close({ record, place }, `triage:${issue}/${triggerAt}`);
+      } else {
+        delete record.failedTriage;
+        this.records.save();
+      }
+    }
+  }
 }
 
 const runKey = (run: RunMark) => `job:${run.job}/${run.slot}`;
+const triageKey = (mark: TriageMark) => `triage:${mark.issue}/${mark.triggerAt}`;
 const has = (entries: Entry[], id: string) => entries.some((e) => e.type === "message" && e.id === id);
 
 function firstKey(entries: Entry[], keyOf: (id: string) => string | undefined): string | undefined {

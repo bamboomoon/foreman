@@ -1,5 +1,5 @@
 /** 程序写在平台上的文字。只写事实和需要人做的事，不写给会话的指令。 */
-import type { JournalEvent, ReworkCause, StopReason } from "../model.ts";
+import type { JournalEvent, ReworkCause, StopReason, TriageDecision, TriageSeverity } from "../model.ts";
 
 const FIX: Record<Exclude<ReworkCause, "review">, string> = { ci: "修 CI", conflict: "解决冲突", feedback: "处理评论" };
 
@@ -84,3 +84,42 @@ export function noteText(key: string, value: string): string {
 
 const numbers = (list: string) => list.split(",").map((n) => `#${n}`).join("、");
 export const quote = (text: string) => text.trim().split("\n").map((l) => `> ${l}`).join("\n");
+
+const SEVERITY_NAME: Record<TriageSeverity, string> = { p0: "P0", p1: "P1", p2: "P2", low: "Low" };
+
+export function triageClaimText(machine: string, triggerAt: number): string {
+  return `由机器 ${machine} 进行 Bug 自动分诊（触发时间 ${new Date(triggerAt).toISOString()}）。`;
+}
+
+export function triageResultText(o: {
+  decision: TriageDecision;
+  severity: TriageSeverity;
+  autoQueued: boolean;
+  downgraded?: "suggest" | "daily_limit";
+  machine: string;
+  report: string;
+}): string {
+  const headline = o.autoQueued
+    ? `**Bug 自动分诊：放行入队（${SEVERITY_NAME[o.severity]}）**`
+    : o.decision === "skip"
+      ? `**Bug 自动分诊：跳过不自动修复（${SEVERITY_NAME[o.severity]}）**`
+      : o.downgraded === "suggest"
+        ? `**Bug 自动分诊：建议修复（${SEVERITY_NAME[o.severity]}，当前为仅建议模式，待你拍板）**`
+        : o.downgraded === "daily_limit"
+          ? `**Bug 自动分诊：建议修复（${SEVERITY_NAME[o.severity]}，今日自动放行上限已满，待你拍板）**`
+          : `**Bug 自动分诊：待你拍板（${SEVERITY_NAME[o.severity]}）**`;
+  const hint = o.autoQueued
+    ? "已自动打上 `auto:queued` 进入开发队列。"
+    : o.decision === "skip"
+      ? "已打上 `auto:bug-skipped`（不会关闭 Issue）。如需强行修复，可打上 `auto:queued` 或在 Foreman 面板点“入队修复”。"
+      : "已打上 `auto:bug-pending`。确认修复请打上 `auto:queued`（或在面板点“入队修复”），不修可打 `auto:bug-skipped`。";
+  return [headline, o.report.trim(), `${hint}（由机器 ${o.machine} 分诊）`].filter(Boolean).join("\n\n");
+}
+
+export function triageFailedText(o: { reason: string; machine: string; report?: string }): string {
+  return [
+    `**Bug 自动分诊未完成：${o.reason}**`,
+    ...(o.report ? [`会话说明：\n\n${quote(o.report)}`] : []),
+    `已转为 \`auto:bug-pending\` 待人工处理：确认修复请打 \`auto:queued\`，不修请打 \`auto:bug-skipped\`，或移除该标签重新分诊。（机器 ${o.machine}）`,
+  ].join("\n\n");
+}

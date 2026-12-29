@@ -1,4 +1,4 @@
-import type { Outcome, Session, Time, Turn } from "../model.ts";
+import type { Outcome, Session, Time, TriageDecision, TriageSeverity, Turn } from "../model.ts";
 import { quotaResetAt } from "./quota.ts";
 
 /** 会话记录里和流程有关的一条 */
@@ -75,6 +75,13 @@ function outcomeOf(t: Transcript, entries: Entry[], last: boolean): Outcome {
     const { head, pass } = data as { head: string; pass: boolean };
     // 有的模型只写短编号
     return { kind: "verdict", pass, head: head.length >= 7 && t.head?.startsWith(head) ? t.head : head };
+  }
+  if (
+    t.role === "triage" &&
+    ["queue", "ask", "skip"].includes(String(data?.["decision"])) &&
+    ["p0", "p1", "p2", "low"].includes(String(data?.["severity"]))
+  ) {
+    return { kind: "triage", decision: data!["decision"] as TriageDecision, severity: data!["severity"] as TriageSeverity };
   }
   if (t.role === "writer" && ["finished", "declined", "question"].includes(String(data?.["result"]))) {
     return { kind: data!["result"] as "finished" | "declined" | "question" };

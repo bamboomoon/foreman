@@ -1,5 +1,5 @@
 /** 把一张单的事实写成面板上的一张卡片。只描述，不决定下一步。 */
-import type { Card, Command } from "../shared/board.ts";
+import type { Card, Command, TicketEvent } from "../shared/board.ts";
 import { continueLabel, HUMAN_QUIET, lastWriter, reviewersLeft, stageOf, waitingToContinueSince } from "./flow.ts";
 import type { Snapshot } from "./forge/forge.ts";
 import { fixName, STOP } from "./forge/texts.ts";
@@ -7,7 +7,9 @@ import { eventsOf, lastReport, stagesOf } from "./history.ts";
 import { progressOf, type Rework } from "./journal.ts";
 import { QUOTA_RESUME_BUFFER, type FlowSettings, type Label, type Session, type Task, type Time } from "./model.ts";
 import { currentClaim, currentPr, dependencyState, releaseRequestedAt, waitingFor } from "./ownership.ts";
+import { autoQueuedSeverity, newTaskRank } from "./scheduler.ts";
 import type { Observed } from "./sessions/sessions.ts";
+import type { ActiveTriageView } from "./triage.ts";
 
 export interface CardInput {
   project: { repo: string; settings: FlowSettings; dryRun: boolean };
@@ -15,10 +17,38 @@ export interface CardInput {
   observed: Observed;
   /** 只读试跑时，启用后会做什么 */
   intent?: string;
+  /** 本机正在分诊的会话信息 */
+  activeTriage?: ActiveTriageView;
 }
 
-export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: { machine: string; now: Time; paused: boolean; draining?: "machine" | "project"; taskPaused?: boolean }): Card | undefined {
+const SEVERITY_TEXT = { p0: "P0", p1: "P1", p2: "P2", low: "Low" } as const;
+
+function bugOf(task: Task): Card["bug"] {
+  const labels = task.issue?.labels;
+  const last = task.triage?.at(-1);
+  const isBug = Boolean(
+    last ||
+    labels?.["auto:qa"] !== undefined ||
+    labels?.["auto:bug"] !== undefined ||
+    labels?.["auto:bug-triaging"] !== undefined ||
+    labels?.["auto:bug-pending"] !== undefined ||
+    labels?.["auto:bug-skipped"] !== undefined,
+  );
+  if (!isBug) return undefined;
+  const auto = autoQueuedSeverity(task) !== undefined;
+  return {
+    ...(last?.severity && { severity: last.severity }),
+    ...(auto && { auto: true }),
+  };
+}
+
+export function cardOf(
+  { project, snapshot, observed, intent, activeTriage }: CardInput,
+  ctx: { machine: string; machineName?: string; now: Time; paused: boolean; draining?: "machine" | "project"; taskPaused?: boolean },
+): Card | undefined {
   const { task, title, url, prUrl } = snapshot;
+  const triageCard = triageCardOf({ project, snapshot, activeTriage }, ctx);
+  if (triageCard) return triageCard;
   const place = placeOf(task, project.settings, observed.local.sessions);
   if (!place) return undefined;
   const claim = currentClaim(task);
@@ -31,6 +61,9 @@ export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: 
   const report = place.column === "attention" && mine ? lastReport(observed.local) : undefined;
   const writers = sessions.filter((s) => s.role === "writer");
   const quota = mine && !project.dryRun && place.column === "working" && !ctx.taskPaused && sessions.some((s) => s.state === "quota" && s.turns.length > 0);
+  const queuedSeverity = place.column === "queued" ? autoQueuedSeverity(task) : undefined;
+  const lastTriage = task.triage?.at(-1);
+  const bug = bugOf(task);
   return {
     repo: project.repo,
     ref: task.ref,
@@ -53,24 +86,188 @@ export function cardOf({ project, snapshot, observed, intent }: CardInput, ctx: 
       ? writers.map((s) => ({ id: s.id, ...info(s), current: s === target }))
       : [],
     commands: project.dryRun ? [] : commandsOf(task),
+    ...(bug && { bug }),
+    ...(place.column === "queued" && (queuedSeverity !== undefined || lastTriage?.report) && {
+      triage: {
+        state: "queued" as const,
+        ...(queuedSeverity !== undefined ? { severity: queuedSeverity, decision: "queue" as const } : lastTriage ? { severity: lastTriage.severity, decision: lastTriage.decision } : {}),
+        ...(lastTriage?.report && { report: lastTriage.report }),
+      },
+    }),
   };
 }
 
-type Place = Pick<Card, "column" | "step" | "todo" | "since" | "until">;
+/** 尚未进入开发认领、处于 Bug 自动分诊状态的单子卡片 */
+function triageCardOf(
+  { project, snapshot, activeTriage }: Pick<CardInput, "project" | "snapshot" | "activeTriage">,
+  ctx: { machine: string; machineName?: string; now: Time; paused: boolean },
+): Card | undefined {
+  const { task, title, url } = snapshot;
+  const { issue } = task;
+  if (!issue?.open || currentClaim(task) || waitingFor(task)) return undefined;
+  const { labels } = issue;
+  const last = task.triage?.at(-1);
+  const number = Number(task.ref.split(":")[1]);
+  const bug = bugOf(task);
+
+  if (labels["auto:bug-triaging"] !== undefined) {
+    const since = labels["auto:bug-triaging"];
+    const mine = activeTriage !== undefined;
+    const quota = mine && !project.dryRun && activeTriage.quota;
+    const hints: string[] = [];
+    if (labels["auto:quota"] !== undefined || quota) {
+      if (activeTriage?.quotaUntil !== undefined) {
+        const hhmm = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(activeTriage.quotaUntil + QUOTA_RESUME_BUFFER);
+        hints.push(`模型额度用完，预计 ${hhmm} 自动续跑`);
+      } else {
+        hints.push("模型额度用完，等会话继续");
+      }
+    }
+    if (ctx.paused) hints.push("已暂停");
+    const events: TicketEvent[] = [{
+      kind: quota ? "ask" : "running",
+      title: "Bug 自动分诊",
+      text: activeTriage?.phase ?? (mine ? "正在只读核查代码与复现证据" : "正在由其他机器分诊"),
+      at: since,
+      ...(activeTriage?.sessionId && { session: activeTriage.sessionId }),
+      ...(quota && activeTriage?.sessionId && { quotaResume: true }),
+    }];
+    return {
+      repo: project.repo,
+      ref: task.ref,
+      number,
+      title,
+      url,
+      column: "working",
+      step: activeTriage?.phase ?? "Bug 自动分诊中",
+      since,
+      stages: [
+        { state: "now", note: "分诊中" },
+        { state: "todo", note: "" },
+        { state: "todo", note: "" },
+        { state: "todo", note: "" },
+      ],
+      events,
+      hints,
+      models: activeTriage?.model ? [activeTriage.model] : [],
+      ...(mine && { machine: { name: ctx.machineName ?? "本机", mine: true } }),
+      ...(activeTriage && { workspaceId: activeTriage.workspaceId }),
+      ...(quota && { quota: true }),
+      writers: [],
+      commands: project.dryRun ? [] : commandsOf(task),
+      ...(bug && { bug }),
+      triage: { state: "triaging" },
+    };
+  }
+
+  if (labels["auto:bug-pending"] !== undefined) {
+    const since = last?.at ?? labels["auto:bug-pending"];
+    const sev = last ? SEVERITY_TEXT[last.severity] : undefined;
+    const reason = last?.downgraded === "suggest"
+      ? "仅建议模式"
+      : last?.downgraded === "daily_limit"
+        ? "今日自动放行上限已满"
+        : last?.severity === "p2"
+          ? "体验 / P2 问题"
+          : undefined;
+    const step = ["待分诊拍板", [sev, reason].filter(Boolean).join(" · ")].filter(Boolean).join("：");
+    return {
+      repo: project.repo,
+      ref: task.ref,
+      number,
+      title,
+      url,
+      column: "attention",
+      step,
+      todo: "确认是否进入开发队列修复，或标记跳过不修",
+      ...(last?.report && { report: last.report }),
+      since,
+      stages: [
+        { state: "stopped", note: "待拍板" },
+        { state: "todo", note: "" },
+        { state: "todo", note: "" },
+        { state: "todo", note: "" },
+      ],
+      events: last ? [{
+        kind: "ask",
+        title: `Bug 自动分诊${sev ? ` · ${sev}` : ""}`,
+        text: reason ?? "待人工决定是否修复",
+        at: last.at,
+        ...(last.report && { report: last.report }),
+      }] : [],
+      hints: [],
+      models: [],
+      writers: [],
+      commands: project.dryRun ? [] : commandsOf(task),
+      ...(bug && { bug }),
+      triage: {
+        state: "pending",
+        ...(last && { severity: last.severity, decision: last.decision }),
+        ...(reason && { reason }),
+        ...(last?.report && { report: last.report }),
+      },
+    };
+  }
+
+  if (labels["auto:bug-skipped"] !== undefined) {
+    const since = last?.at ?? labels["auto:bug-skipped"];
+    const sev = last ? SEVERITY_TEXT[last.severity] : undefined;
+    return {
+      repo: project.repo,
+      ref: task.ref,
+      number,
+      title,
+      url,
+      column: "skipped",
+      step: `已跳过不修${sev ? `（${sev}）` : ""}`,
+      ...(last?.report && { report: last.report }),
+      since,
+      stages: [
+        { state: "todo", note: "已跳过" },
+        { state: "todo", note: "" },
+        { state: "todo", note: "" },
+        { state: "todo", note: "" },
+      ],
+      events: last ? [{
+        kind: "work",
+        title: `Bug 自动分诊 · 跳过${sev ? `（${sev}）` : ""}`,
+        text: "判定为低性价比或无需自动修复，已沉淀为拒修判例",
+        at: last.at,
+        ...(last.report && { report: last.report }),
+      }] : [],
+      hints: [],
+      models: [],
+      writers: [],
+      commands: project.dryRun ? [] : commandsOf(task),
+      ...(bug && { bug }),
+      triage: {
+        state: "skipped",
+        ...(last && { severity: last.severity, decision: last.decision }),
+        ...(last?.report && { report: last.report }),
+      },
+    };
+  }
+
+  return undefined;
+}
+
+type Place = Pick<Card, "column" | "step" | "todo" | "since" | "until" | "queueRank">;
 
 function placeOf(task: Task, settings: FlowSettings, sessions: Session[]): Place | undefined {
   const waiting = waitingFor(task);
   if (waiting) {
-    const step = {
+    const base = {
       slot: () => "等名额",
       children: () => "等子单都关闭",
       unreadable: () => "依赖写法读不出来",
       dependencies: () => `等 ${numbers(waiting.for === "dependencies" ? waiting.numbers : [])} 做完`,
     }[waiting.for]();
-    return { column: "queued", step, since: waiting.since };
+    const severity = autoQueuedSeverity(task);
+    const step = severity ? `自动放行 ${SEVERITY_TEXT[severity]} · ${base}` : base;
+    return { column: "queued", step, since: waiting.since, queueRank: newTaskRank(task) };
   }
   const again = waitingToContinueSince(task);
-  if (again !== undefined) return { column: "queued", step: "等名额，继续处理", since: again };
+  if (again !== undefined) return { column: "queued", step: "等名额，继续处理", since: again, queueRank: 0 };
 
   const p = progressOf(task);
   const claim = currentClaim(task);
@@ -146,7 +343,12 @@ const numbers = (list: number[]) => list.map((n) => `#${n}`).join("、");
 /** 现在能按哪些按钮 */
 export function commandsOf(task: Task): Command[] {
   if (waitingFor(task) || waitingToContinueSince(task) !== undefined) return ["unqueue"];
-  if (!currentClaim(task)) return [];
+  if (!currentClaim(task)) {
+    const labels = task.issue?.open ? task.issue.labels : undefined;
+    if (labels?.["auto:bug-pending"] !== undefined) return ["approve", "skip", "retriage", "close"];
+    if (labels?.["auto:bug-skipped"] !== undefined) return ["approve", "retriage"];
+    return [];
+  }
   const pr = currentPr(task);
   const stage = stageOf(task);
   const release: Command[] = releaseRequestedAt(task) === undefined ? ["release"] : [];
@@ -170,6 +372,12 @@ export function commandsOf(task: Task): Command[] {
 export function labelChange(task: Task, command: Exclude<Command, "close">): { target: "issue" | "pr"; add: Label[]; remove: Label[] } {
   const pr = currentPr(task);
   switch (command) {
+    case "approve":
+      return { target: "issue", add: ["auto:queued"], remove: ["auto:bug-pending", "auto:bug-skipped", "auto:bug-triaging"] };
+    case "skip":
+      return { target: "issue", add: ["auto:bug-skipped"], remove: ["auto:bug-pending", "auto:bug-triaging"] };
+    case "retriage":
+      return { target: "issue", add: [], remove: ["auto:bug-pending", "auto:bug-skipped", "auto:bug-triaging"] };
     case "continue":
       return pr ? { target: "pr", add: ["auto:resume"], remove: [] } : { target: "issue", add: ["auto:queued"], remove: [] };
     case "release":

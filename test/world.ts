@@ -9,7 +9,8 @@ import type {
   Action, Dependency, FlowSettings, Label, Labels, Limits, Local, Outcome, PullRequest, Session, Task, Verdict,
 } from "../server/model.ts";
 import { ISSUE_STATUS, PR_STATUS, QUOTA_RESUME_BUFFER } from "../server/model.ts";
-import { plan } from "../server/scheduler.ts";
+import { newTaskRank, plan } from "../server/scheduler.ts";
+import { claimOffer } from "../server/ownership.ts";
 
 export const MINUTE = 60_000;
 export const core = { decide, plan };
@@ -117,11 +118,12 @@ export class World {
 
   // ---- 搭场景 ----
 
-  addIssue(n: number, dependsOn: number[] = [], queued = true): Truth {
+  addIssue(n: number, dependsOn: number[] = [], queued = true, triage?: Task["triage"]): Truth {
     const labels: Labels = queued ? { "auto:queued": this.tickClock() } : {};
     return this.add({
       ref: `issue:${n}`, project: "p", claims: [], journal: [], notes: {},
       issue: { open: true, labels, dependencies: [], hasOpenChildren: false },
+      ...(triage && { triage }),
     }, dependsOn);
   }
 
@@ -197,6 +199,20 @@ export class World {
     const tasks = [...this.truths.values()].map((t) => this.facts(t));
     const { grants, claims } = this.core.plan(tasks, m.id, { ...this.limits, ...(m.draining && { paused: true }) });
     this.check(!m.draining || (!claims.length && !grants.length), `${m.id} 处于不接新单模式，却认领了新单或分配了继续名额`);
+    // 校验新单调度优先级：被认领的新单优先级不得劣于任何同时可认领却落选的新单
+    const claimedRefs = new Set(claims.map((c) => c.ref));
+    const freshOffers = tasks
+      .map((t) => ({ task: t, offer: claimOffer(t, m.id) }))
+      .filter((x) => x.offer?.fresh);
+    const chosenFresh = freshOffers.filter((x) => claimedRefs.has(x.task.ref));
+    const skippedFresh = freshOffers.filter((x) => !claimedRefs.has(x.task.ref));
+    for (const chosen of chosenFresh) {
+      for (const skipped of skippedFresh) {
+        const cr = newTaskRank(chosen.task);
+        const sr = newTaskRank(skipped.task);
+        this.check(cr <= sr, `${m.id} 新单优先级倒挂：认领了 ${chosen.task.ref}（rank ${cr}），却跳过了 ${skipped.task.ref}（rank ${sr}）`);
+      }
+    }
     yield;
     for (const { ref, offer } of claims) {
       const { task } = this.truths.get(ref)!;
@@ -749,10 +765,13 @@ export class World {
 
 export function explore(o: Options & { steps: number }): World {
   const w = new World(o);
-  w.addIssue(1);
+  const autoAt = w.now;
+  w.addIssue(1, [], true, [{ decision: "queue", severity: "p1", triggerAt: autoAt - 10, at: autoAt, autoQueued: true, machine: "m0" }]);
   w.addIssue(2);
   w.addIssue(3, [1]);
   w.addIssue(4, [1, 2]);
+  const p0At = w.now;
+  w.addIssue(5, [], true, [{ decision: "queue", severity: "p0", triggerAt: p0At - 10, at: p0At, autoQueued: true, machine: "m0" }]);
   w.addPr(50);
   w.addPr(51, false);
   for (let i = 0; i < o.steps; i++) w.step();

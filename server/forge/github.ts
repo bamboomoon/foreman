@@ -1,9 +1,9 @@
-import { ISSUE_STATUS, PR_STATUS, type Claim, type JournalEntry, type JournalEvent, type Label, type Labels, type PullRequest, type Ref, type Task, type Time, type Verdict } from "../model.ts";
+import { ISSUE_STATUS, PR_STATUS, type Claim, type JournalEntry, type JournalEvent, type Label, type Labels, type PullRequest, type Ref, type Task, type Time, type TriageRecord, type Verdict } from "../model.ts";
 import { dependencyState, type ClaimOffer } from "../ownership.ts";
 import { winners } from "../journal.ts";
 import { CommandError, run } from "../run.ts";
-import type { Forge, NumberedDependency, RunClaim, Snapshot } from "./forge.ts";
-import { ignored, isOurs, readable, readMarker } from "./markers.ts";
+import type { Forge, NumberedDependency, RunClaim, Snapshot, TriageCandidate, TriageClaim } from "./forge.ts";
+import { ignored, ignoredBody, isOurs, readable, readMarker } from "./markers.ts";
 import { claimText, journalText } from "./texts.ts";
 
 const COMMENTS = `comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { databaseId body createdAt author { __typename login } } }`;
@@ -11,7 +11,7 @@ const LABELS = `labels(first: 50) { nodes { name } }`;
 const EVENTS = (types: string) => `timelineItems(last: 100, itemTypes: [${types}]) { nodes {
   __typename ... on LabeledEvent { createdAt label { name } } ... on ClosedEvent { createdAt } } }`;
 
-const ISSUE = `number title url state stateReason ${LABELS} ${COMMENTS} ${EVENTS("LABELED_EVENT, CLOSED_EVENT")}`;
+const ISSUE = `number title url body state stateReason ${LABELS} ${COMMENTS} ${EVENTS("LABELED_EVENT, CLOSED_EVENT")}`;
 const BLOCKERS = `subIssuesSummary { total completed }
   blockedBy(first: 50) { nodes { number state stateReason repository { nameWithOwner } ${LABELS} ${COMMENTS} } }`;
 const PR = `number title url state isDraft createdAt closedAt headRefOid headRefName baseRefName isCrossRepository mergeable
@@ -28,7 +28,7 @@ type TimelineEvent = { __typename: "LabeledEvent"; createdAt: string; label: { n
 
 interface Commented { number: number; labels: Nodes<{ name: string }>; comments: Page<Comment> }
 interface IssueNode extends Commented {
-  title: string; url: string; state: "OPEN" | "CLOSED"; stateReason: string | null; timelineItems: Nodes<TimelineEvent>;
+  title: string; url: string; body?: string; state: "OPEN" | "CLOSED"; stateReason: string | null; timelineItems: Nodes<TimelineEvent>;
   subIssuesSummary: { total: number; completed: number }; blockedBy: Nodes<BlockerNode>;
 }
 interface BlockerNode extends Commented { state: "OPEN" | "CLOSED"; stateReason: string | null; repository: { nameWithOwner: string } }
@@ -42,7 +42,7 @@ export interface PrNode extends Commented {
 }
 
 const time = (iso: string): Time => Date.parse(iso);
-const ALL_LABELS = [...ISSUE_STATUS, ...PR_STATUS, "auto:pr", "auto:resume", "auto:release", "auto:quota"] as const;
+const ALL_LABELS = [...ISSUE_STATUS, ...PR_STATUS, "auto:qa", "auto:bug", "auto:pr", "auto:resume", "auto:release", "auto:quota"] as const;
 const isPerson = (author: Author | null) => author?.__typename !== "Bot";
 
 export const workBranch = (issue: number, round: number) => `auto/issue-${issue}${round > 1 ? `-r${round}` : ""}`;
@@ -58,6 +58,30 @@ function labelsOf(node: Commented & { timelineItems: Nodes<TimelineEvent> }): La
     labels[name as Label] = added ? time(added.createdAt) : 0;
   }
   return labels;
+}
+
+function entryLabelsOf(node: Commented & { timelineItems: Nodes<TimelineEvent> }, wanted: string[]): Record<string, Time> {
+  const result: Record<string, Time> = {};
+  const set = new Set(wanted);
+  for (const { name } of node.labels.nodes) {
+    if (!set.has(name)) continue;
+    const added = node.timelineItems.nodes.findLast((e) => e.__typename === "LabeledEvent" && e.label.name === name);
+    result[name] = added ? time(added.createdAt) : 0;
+  }
+  return result;
+}
+
+export function triageIn(comments: Comment[]): TriageRecord[] {
+  return comments.flatMap((c) => {
+    const data = readMarker<Omit<TriageRecord, "report">>(c.body, "triage");
+    if (!data) return [];
+    const report = ignoredBody(c.body);
+    return [{ ...data, ...(report && { report }) }];
+  });
+}
+
+function isInternalIssue(body?: string): boolean {
+  return Boolean(body && (readMarker(body, "job") !== undefined || body.startsWith("<!-- foreman:settings -->")));
 }
 
 function closedAt(node: { timelineItems: Nodes<TimelineEvent> }): { lastClosedAt?: Time } {
@@ -174,11 +198,11 @@ export class GitHub implements Forge {
     const unfinished = quote(["auto:in-progress", "auto:blocked", "auto:failed"]);
     const order = "orderBy: {field: UPDATED_AT, direction: DESC}";
     const { open, closed, prs } = await this.query<Record<"open" | "closed", Nodes<{ number: number; body: string }>> & { prs: Nodes<{ number: number; headRefName: string; isCrossRepository: boolean }> }>(`
-      open: issues(states: OPEN, first: 100, labels: [${quote([...ISSUE_STATUS.filter((l) => l !== "auto:qa"), "auto:release"])}], ${order}) { nodes { number body } }
+      open: issues(states: OPEN, first: 100, labels: [${quote([...ISSUE_STATUS, "auto:release"])}], ${order}) { nodes { number body } }
       closed: issues(states: CLOSED, first: 50, labels: [${unfinished}], ${order}) { nodes { number body } }
       prs: pullRequests(states: OPEN, first: 100, labels: [${quote([...PR_STATUS, "auto:pr", "auto:resume", "auto:release"])}], ${order}) { nodes { number headRefName isCrossRepository } }`);
     // 定时任务的记录 Issue 也有状态标签，但不是单
-    const refs = [...open.nodes, ...closed.nodes].filter((n) => !readMarker(n.body, "job")).map((n) => `issue:${n.number}`);
+    const refs = [...open.nodes, ...closed.nodes].filter((n) => !isInternalIssue(n.body)).map((n) => `issue:${n.number}`);
     for (const pr of prs.nodes) {
       // fork 的分支推不上去，返工做不了
       if (pr.isCrossRepository) continue;
@@ -203,6 +227,7 @@ export class GitHub implements Forge {
     const claims = claimsIn(issue.comments.nodes);
     const [node, dependencies] = await Promise.all([this.pullRequestFor(number, claims), Promise.all(issue.blockedBy.nodes.map((b) => this.dependency(b)))]);
     const prComments = node?.comments.nodes ?? [];
+    const triage = triageIn(issue.comments.nodes);
     const task: Task = {
       ref,
       project: this.project,
@@ -217,6 +242,7 @@ export class GitHub implements Forge {
       claims,
       journal: journalOf(issue.comments.nodes, prComments),
       notes: { ...notesIn(issue.comments.nodes), ...notesIn(prComments) },
+      ...(triage.length > 0 && { triage }),
     };
     return {
       task,
@@ -354,6 +380,64 @@ export class GitHub implements Forge {
     return (await this.rest<{ number: number }>("POST", "issues", { title, body }))!.number;
   }
 
+  async triageCandidates(labels: string[]): Promise<TriageCandidate[]> {
+    if (!labels.length) return [];
+    const quote = (names: readonly string[]) => names.map((n) => JSON.stringify(n)).join(", ");
+    const fields = `number title url body state ${LABELS} ${COMMENTS} ${EVENTS("LABELED_EVENT")}`;
+    const { issues } = await this.query<{ issues: Nodes<IssueNode> }>(
+      `issues(states: OPEN, first: 100, labels: [${quote(labels)}], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ${fields} } }`,
+    );
+    const results: TriageCandidate[] = [];
+    for (const raw of issues.nodes) {
+      const node = await this.complete(raw);
+      const notes = notesIn(node.comments.nodes);
+      const retriage = notes["retriage"] ? Number(notes["retriage"]) : undefined;
+      results.push({
+        number: node.number,
+        title: node.title,
+        url: node.url,
+        open: node.state === "OPEN",
+        entryLabels: entryLabelsOf(node, labels),
+        labels: labelsOf(node),
+        triage: triageIn(node.comments.nodes),
+        ...(retriage !== undefined && Number.isFinite(retriage) && { retriageAt: retriage }),
+        internal: isInternalIssue(node.body),
+      });
+    }
+    return results;
+  }
+
+  async triageDailyCount(dayStart: Time): Promise<number> {
+    const since = new Date(dayStart).toISOString();
+    const { issues } = await this.query<{ issues: Nodes<Commented> }>(
+      `issues(first: 100, filterBy: { since: $since }, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number ${LABELS} ${COMMENTS} } }`,
+      ", $since: DateTime!",
+      { since },
+    );
+    let count = 0;
+    for (const raw of issues.nodes) {
+      const node = await this.complete(raw);
+      if (triageIn(node.comments.nodes).some((r) => r.autoQueued && r.at >= dayStart)) count++;
+    }
+    return count;
+  }
+
+  async triageClaims(number: number): Promise<TriageClaim[]> {
+    return (await this.comments(number)).flatMap(({ id, body }) => {
+      const data = readMarker<Omit<TriageClaim, "id">>(body, "triage-claim");
+      return data ? [{ ...data, id }] : [];
+    });
+  }
+
+  async claimTriage(number: number, machine: { id: string; name: string }, triggerAt: Time, text: string): Promise<void> {
+    await this.rest("POST", `issues/${number}/comments`, { body: ignored("triage-claim", { machine: machine.id, triggerAt }, text) });
+  }
+
+  async triageResult(number: number, record: TriageRecord, body: string): Promise<void> {
+    const { report: _report, ...data } = record;
+    await this.rest("POST", `issues/${number}/comments`, { body: ignored("triage", data, body) });
+  }
+
   async inspect(trunk?: string): Promise<{ trunk: string; problems: string[] }> {
     const { code } = await run("gh", ["auth", "status", "--hostname", "github.com"], { allow: [1] });
     if (code !== 0) return { trunk: trunk ?? "", problems: ["gh 还没登录，先在终端运行 gh auth login"] };
@@ -380,8 +464,12 @@ export class GitHub implements Forge {
 }
 
 const LABEL_HELP: Record<(typeof ALL_LABELS)[number], string> = {
-  "auto:qa": "巡检发现的问题，等人决定做不做",
-  "auto:queued": "人打：开始做；没有 PR 就停下时，继续",
+  "auto:qa": "每日 QA 巡检发现的问题（来源标记，默认作为分诊入口之一）",
+  "auto:bug": "人/QA/脚本打：显式交给 Bug 自动分诊",
+  "auto:bug-triaging": "程序：正在进行 Bug 自动分诊",
+  "auto:bug-pending": "程序：分诊完成，待人拍板",
+  "auto:bug-skipped": "程序或人：细枝末叶或低性价比，跳过不自动修复",
+  "auto:queued": "人或分诊打：开始做；没有 PR 就停下时，继续",
   "auto:in-progress": "程序：正在做",
   "auto:blocked": "程序：等人答复",
   "auto:failed": "程序：失败，等人处理",

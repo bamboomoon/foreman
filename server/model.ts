@@ -6,11 +6,22 @@ export const QUOTA_RESUME_BUFFER: Time = 2 * 60_000;
 /** `issue:12` 或 `pr:34` */
 export type Ref = string;
 
-export const ISSUE_STATUS = ["auto:qa", "auto:queued", "auto:in-progress", "auto:blocked", "auto:failed", "auto:done"] as const;
+export const ISSUE_STATUS = [
+  "auto:bug-triaging",
+  "auto:bug-pending",
+  "auto:bug-skipped",
+  "auto:queued",
+  "auto:in-progress",
+  "auto:blocked",
+  "auto:failed",
+  "auto:done",
+] as const;
 export const PR_STATUS = ["auto:reviewing", "auto:fixing", "auto:ready", "auto:stopped"] as const;
 export type Label =
   | (typeof ISSUE_STATUS)[number]
   | (typeof PR_STATUS)[number]
+  | "auto:qa"
+  | "auto:bug"
   | "auto:pr"
   | "auto:resume"
   | "auto:release"
@@ -20,6 +31,26 @@ export type Label =
 export type Labels = Partial<Record<Label, Time>>;
 
 // ---- 平台上的事实：所有机器看到的都一样 ----
+
+export type TriageDecision = "queue" | "ask" | "skip";
+export type TriageSeverity = "p0" | "p1" | "p2" | "low";
+
+export interface TriageRecord {
+  decision: TriageDecision;
+  severity: TriageSeverity;
+  /** 响应的入口标签打上时间（或手动重分诊时间） */
+  triggerAt: Time;
+  /** 结论落库时间 */
+  at: Time;
+  /** 本次分诊是否实际自动打上了 auto:queued */
+  autoQueued?: boolean;
+  /** 降级为待拍板的原因：仅建议模式或超出当日自动放行上限 */
+  downgraded?: "suggest" | "daily_limit";
+  machine: string;
+  name?: string;
+  /** 给面板展示的分诊正文 */
+  report?: string;
+}
 
 export interface Task {
   ref: Ref;
@@ -32,6 +63,8 @@ export interface Task {
   journal: JournalEvent[];
   /** 程序留的提示，按 key 原地更新 */
   notes: Record<string, string>;
+  /** 历次 Bug 自动分诊结论（按发布顺序） */
+  triage?: TriageRecord[];
 }
 
 export interface Issue {
@@ -141,7 +174,7 @@ export interface Workspace {
 export interface Session {
   id: string;
   /** 认不出来源的会话按 writer 算 */
-  role: "writer" | "review";
+  role: "writer" | "review" | "triage";
   reviewer?: string;
   /** 审核的提交 */
   head?: string;
@@ -174,6 +207,7 @@ export type Outcome =
   | { kind: "crashed" }
   | { kind: "paused" }
   | { kind: "verdict"; head: string; pass: boolean }
+  | { kind: "triage"; decision: TriageDecision; severity: TriageSeverity }
   | { kind: "malformed" };
 
 // ---- 设置 ----
