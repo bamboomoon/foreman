@@ -23,7 +23,7 @@ export type TriagePlaceholder = keyof typeof TRIAGE_PLACEHOLDERS;
 export type PromptStep = "dev" | "review" | "rework";
 
 export const DEFAULT_PROMPTS: Record<PromptStep, string> = {
-  dev: `/poteto-mode {{task}}
+  dev: `{{task}}
 
 ## 验收要求
 - 逐条核验 Issue 的验收条件，未实际验证的不算通过。`,
@@ -31,7 +31,7 @@ export const DEFAULT_PROMPTS: Record<PromptStep, string> = {
 
 ## 审核标准
 - 按 \`git show origin/{{trunk}}:REVIEW.md\`（没有就跳过）里的规范审核。
-- 只有正常使用中会遇到、合并前必须修复的问题才判不通过；极端输入、极小概率情况只列为可选建议。
+- 只有正常使用中会遇到、合并前必须修复的问题才判不通过；脱离正常使用习惯或概率极低的情况只列为可选建议。
 
 ## 意见格式
 - **通过**：简述核对范围与结论。
@@ -43,7 +43,7 @@ export const DEFAULT_PROMPTS: Record<PromptStep, string> = {
   - **验收标准**（修好后可验证的外部行为）
 - **边界**：只写查到的事实与标准，不写修复方向或具体改法，也不转述审查工具给出的修法。
 - **可选建议**：另起一节列出，注明不影响通过。`,
-  rework: `/poteto-mode {{task}}
+  rework: `{{task}}
 
 ## 返工原则
 - 逐条核实意见：问题是否真实存在、触发概率大不大、值不值得改。值得就改，不值得就说明理由、不用改代码；正常使用中碰不到的极端情况默认不改。
@@ -52,14 +52,25 @@ export const DEFAULT_PROMPTS: Record<PromptStep, string> = {
 
 export const DEFAULT_TRIAGE_PROMPT = `{{task}}
 
+## 目标
+- 在动用开发名额前拦截低性价比或需人拍板的单，只把真实、高价值、低风险可自动修好的缺陷放进开发队列。
+
 ## 核查步骤
-- **读完整上下文**：读 Issue 正文、评论与复现证据，不轻信提单人标注的优先级；查看近期带 \`auto:bug-skipped\` 或以“不做（not planned）”关闭的 Issue 及开着的同类 Issue/PR，排查重复与已拒修类型。
+- **读完整上下文**：读 Issue 正文、评论与复现证据，不轻信提单人标注的优先级；查看近期带 \`auto:bug-skipped\` 或以“不做（not planned）”关闭的 Issue 及开着的同类 Issue/PR，排查重复与团队已拒修的问题类型。
 - **核实主干代码**：对照 \`origin/{{trunk}}\` 真实代码确认问题是否仍存在、定位大致根因、评估改动面与回归风险；必要时参考 \`git show origin/{{trunk}}:REVIEW.md\` 的阻塞标准。
 
 ## 裁决标准
-- **\`queue\`（自动放行修复）**：同时满足：① 经代码核实确为真实缺陷且未修/不重复；② 独立定级为 \`p0\`（崩溃、数据丢失/损坏、越权/安全漏洞、主流程不可用）或 \`p1\`（正常高频路径报错、核心功能回归/行为错误）；③ 复现清晰、无需求歧义、改动可控且回归风险低。
-- **\`ask\`（转人工拍板）**：满足任一：① 有明确依据（设计稿/规范）且肉眼可复现的视觉、对齐、配色、文案或加载闪烁体验问题（定级 \`p2\`，**不得标 \`p0\`**）；② 确为缺陷但改动面大、涉架构调整、回归风险高或有产品取舍；③ 疑似重要缺陷但复现信息不足。
-- **\`skip\`（低性价比跳过）**：满足任一：① 仅靠极端非正常操作触发；② 无实际业务后果的控制台 warning、日志噪音或纯理论竞态猜测；③ 无设计稿/规范依据的主观审美挑刺，或已说明的产品取舍；④ 已修、重复、无法复现或高成本极微收益。
+- **\`queue\`（自动放行修复）**：同时满足：
+  - 经代码核实确为未修复、不重复的真实缺陷，预期清晰、改动可控且回归风险低；
+  - 独立定级为 \`p0\`（系统不可用、数据损坏或安全越权）或 \`p1\`（影响真实用户高频正常使用的功能错误或回归）。
+- **\`ask\`（转人工拍板）**：满足任一：
+  - 有明确设计稿或规范依据、用户肉眼可感知的界面或交互体验问题（定级 \`p2\`，**不得标 \`p0\`**）；
+  - 确为真实缺陷，但改动面大、回归风险高或涉及产品取舍；
+  - 疑似重要缺陷，但现有复现信息不足以判断。
+- **\`skip\`（低性价比跳过）**：满足任一：
+  - 脱离真实用户正常使用习惯才能触发的边缘场景，或无实际业务后果、用户无感知的技术噪音与纯理论推测；
+  - 缺少设计或规范依据的主观挑刺，或属于已说明的产品取舍；
+  - 已修复、重复、无法复现，或收益极微而改动成本高。
 - 拿不准 \`queue\` 还是 \`ask\` 时一律选 \`ask\`。
 
 ## 报告格式
@@ -104,7 +115,7 @@ export const REVIEW_RULES = `## 运行要求
 - ${IGNORED}`;
 
 export const verdictFormat = (head: string) => `## 输出协议
-- 最后一条回复先用 Markdown 写审核意见（不要加一级标题），最后一行只放结论 JSON，\`pass\` 在没有合并前必须修复的问题时为 \`true\`，否则为 \`false\`：
+- 最后一条回复先用 Markdown 写审核意见（不要加一级或二级标题，如需分节从 \`###\` 开始），最后一行只放结论 JSON，\`pass\` 在没有合并前必须修复的问题时为 \`true\`，否则为 \`false\`：
 {"pass":true,"head":"${head}"}`;
 
 const deliver = (o: { branch: string; target: string; issue: string; pr: string }) =>
@@ -121,7 +132,7 @@ export const triageRules = (cli: string) => [
 ].join("\n\n");
 
 export const devRules = (o: { branch: string; target: string; issue: string; pr: string; cli: string }) => [readIssue(o.cli), deliver(o), WRITER_RESULT].join("\n\n");
-export const reworkRules = (branch: string) => [`## 交付\n- 提交并推送到 \`${branch}\`，说明里逐条回应每条意见。\n- ${IGNORED}`, WRITER_RESULT].join("\n\n");
+export const reworkRules = (branch: string) => [`## 运行要求\n- ${IGNORED}`, `## 交付\n- 提交并推送到 \`${branch}\`，说明里逐条回应每条意见。`, WRITER_RESULT].join("\n\n");
 export const reviewRules = (head: string) => [REVIEW_RULES, verdictFormat(head)].join("\n\n");
 
 /** 设置页里给人看的固定要求 */

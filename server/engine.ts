@@ -564,7 +564,7 @@ export class Engine {
       case "recheck": {
         const isFallback = key?.split("/")[7] === "fallback";
         const template = (isFallback ? prompts.reviewerFallbacks?.[reviewer!] : undefined) ?? prompts.reviewers[reviewer!];
-        const priorReview = snapshot.task.pr!.verdicts.some((v) => v.reviewer === reviewer);
+        const priorReview = snapshot.task.pr!.verdicts.findLast((v) => v.reviewer === reviewer && v.head !== head)?.pass === false;
         return reviewPrompt(c, { head: head!, recheck: prompt === "recheck", stacked: snapshot.task.pr!.stacked, priorReview }, template);
       }
       case "tidy": return tidyPrompt(c);

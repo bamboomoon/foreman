@@ -17,6 +17,7 @@ class World {
   tasks = new Map<string, Task>();
   locals = new Map<string, Local>();
   calls: string[] = [];
+  startedTexts = new Map<string, string>();
   /** 让某个调用失败 */
   broken = new Set<string>();
   /** 写了但读不到 */
@@ -93,6 +94,7 @@ class World {
       },
       start: async ({ task }, { key, text }) => {
         this.call("start", key);
+        this.startedTexts.set(key, text);
         assert.ok(text.length > 100);
         const now = Date.now();
         this.locals.get(task.ref)!.sessions.push({ id: "s", role: "writer", state: "running", startedAt: now, lastActivityAt: now, turns: [{ key }] });
@@ -635,6 +637,35 @@ describe("调度循环", () => {
     await e.tick();
     await assert.rejects(e.command("o/r", "issue:1", "unqueue"), /只读试跑/);
     assert.deepEqual(w.calls, []);
+  });
+  it("仅对上一轮未通过的审核者注入再审说明，上一轮通过的审核者不注入", async () => {
+    const w = new World();
+    const task = w.queued(1);
+    task.claims.push({ id: 1, machine: "m", round: 1, fresh: true, since: 1 });
+    task.issue!.labels = { "auto:in-progress": 1 };
+    task.journal.push({ round: 1, type: "adopted" });
+    task.pr = {
+      number: 11, state: "open", draft: false, head: "h2", headAt: 2, stacked: false,
+      labels: { "auto:pr": 1, "auto:reviewing": 1 }, ci: "passed", mergeable: "clean",
+      verdicts: [
+        { reviewer: "甲", head: "h1", pass: true },
+        { reviewer: "乙", head: "h1", pass: false },
+      ],
+      feedback: [],
+    };
+    w.locals.set("issue:1", { workspace: { clean: true, base: "ready" }, sessions: [] });
+    const project = w.project({
+      settings: {
+        ...settings,
+        reviewers: [{ id: "甲", ...agent }, { id: "乙", ...agent }],
+      },
+      prompts: { reviewers: {} },
+    });
+    await engine([project]).tick();
+    const aText = [...w.startedTexts.entries()].find(([k]) => k.includes("/甲/"))?.[1];
+    const bText = [...w.startedTexts.entries()].find(([k]) => k.includes("/乙/"))?.[1];
+    assert.ok(aText && !aText.includes("再审说明"), "上一轮已通过的审核者不应收到再审说明");
+    assert.ok(bText && bText.includes("再审说明"), "上一轮未通过的审核者应收到再审说明");
   });
   it("正在跑时再触发，跑完补一轮，不会同时跑两轮", async () => {
     const w = new World();

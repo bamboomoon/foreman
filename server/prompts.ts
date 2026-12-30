@@ -59,7 +59,8 @@ export function basePrompt(c: PromptContext): string {
       `- 前置分支 ${unmerged.map((b) => `\`origin/${b}\``).join("、")} 与 \`origin/${target}\` 有冲突，尚未合入。`,
       `- 先用 \`${c.words.cli}\` 读 Issue 正文和评论（可能写了冲突取舍，以最新人工答复为准）；${IGNORED}`,
       `- 在当前分支先合并 \`origin/${target}\`，再逐个合并前置分支，保留各自功能并跑测试。`,
-      `- 推送：\`git push origin HEAD:${target}\`（不要强制推送）；没把握解决对就不要推送，用 \`question\` 结束并列出冲突分支和文件。`,
+      `- 确认合并正确后推送：\`git push origin HEAD:${target}\`（不要强制推送）。`,
+      `- 没把握解决对就不要推送，用 \`question\` 结束，说明里列出冲突的分支和文件。`,
     ].join("\n"),
     WRITER_RESULT,
   );

@@ -9,7 +9,7 @@ import { repoIn } from "../server/git.ts";
 import { reviewPrompt, type PromptContext } from "../server/prompts.ts";
 import { Loader } from "../server/setup.ts";
 import { parseTeam, renderTeam, TeamStore } from "../server/team.ts";
-import { JOB_TEMPLATES, unknownJobPlaceholders } from "../shared/jobs.ts";
+import { BLANK_TEMPLATE, JOB_TEMPLATES, unknownJobPlaceholders } from "../shared/jobs.ts";
 import { DEFAULT_PROMPTS, DEFAULT_TRIAGE_PROMPT, FIXED, FIXED_TRIAGE, fill, unknownPlaceholders, unknownTriagePlaceholders } from "../shared/prompts.ts";
 import { machineSchema, teamSchema, type Team } from "../shared/settings.ts";
 
@@ -77,13 +77,16 @@ describe("提示词", () => {
   });
   it("审核系统固定段不写具体修法，默认模板约束只报事实并按首轮/再审输出", () => {
     assert.ok(!FIXED.review.includes("最小改法"));
+    assert.match(FIXED.review, /不要加一级或二级标题/);
+    assert.match(FIXED.rework, /## 运行要求[\s\S]*Foreman 运行记录[\s\S]*## 交付/);
     assert.ok(!FIXED_TRIAGE.includes("不超过 20 行"));
     assert.match(DEFAULT_PROMPTS.review, /不写修复方向/);
     assert.match(DEFAULT_PROMPTS.review, /仓库相对路径/);
     const verifyJob = JOB_TEMPLATES.find((j) => j.id === "verify-skill")!;
     assert.ok(!verifyJob.prompt.includes("核对 {{repo}} 的验证技能"));
-    const reviewRulesJob = JOB_TEMPLATES.find((j) => j.id === "review-rules")!;
-    assert.ok(!reviewRulesJob.prompt.includes("/poteto-mode"));
+    for (const text of [...Object.values(DEFAULT_PROMPTS), DEFAULT_TRIAGE_PROMPT, ...JOB_TEMPLATES.map((j) => j.prompt), BLANK_TEMPLATE.prompt]) {
+      assert.ok(!text.includes("/poteto-mode"));
+    }
     const ctx = {
       repo: "o/r",
       words: { platform: "GitHub", cli: "gh", pr: "PR" },
