@@ -286,6 +286,22 @@ export class World {
         const e = a.entry;
         task.journal.push({ ...e, round: Math.max(...task.claims.map((c) => c.round)) });
         this.count(e.type === "stop" ? `stop:${e.reason}` : e.type === "rework" ? `rework:${e.cause}` : e.type);
+        if (e.type === "rework-end" && e.result === "updated") {
+          const last = task.journal.findLast((x) => x.type === "rework");
+          this.check(
+            last !== undefined && (last.cause === "review" || last.cause === "feedback"),
+            `${ref} 非审核/评论返工却按无提交完成结束了`,
+          );
+          this.count("rework-updated");
+        }
+        if (e.type === "rework-end" && e.result === "resolved") {
+          const last = task.journal.findLast((x) => x.type === "rework");
+          const ok =
+            last !== undefined &&
+            ((last.cause === "ci" && task.pr?.ci === "passed") || (last.cause === "conflict" && task.pr?.mergeable === "clean"));
+          this.check(ok, `${ref} CI 未通过或冲突仍在，却按问题已解决结束了`);
+          this.count("rework-resolved");
+        }
         if (e.type === "done") {
           const gate = truth.gated.get(e.head);
           this.check(!this.settings.requireCi || gate?.ci === true, `${ref} 的 CI 没过就算完成`);
@@ -498,8 +514,8 @@ export class World {
     if (r < 0.17) return this.endSession(s, { kind: "malformed" });
     if (r < 0.22) return this.endSession(s, { kind: "question" });
     if (r < 0.3) return this.endSession(s, { kind: "declined" });
-    if (r < 0.34) return this.endSession(s, { kind: "finished" });
-    if (r < 0.4 || !m.online) {
+    if (r < 0.36) return this.endSession(s, { kind: "finished" });
+    if (r < 0.42 || !m.online) {
       if (ws) ws.clean = false;
       return this.endSession(s, { kind: "finished" });
     }

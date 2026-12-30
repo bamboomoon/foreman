@@ -108,8 +108,8 @@ export interface Verdict {
   reviewer: string;
   head: string;
   pass: boolean;
-  /** 返工说明无需修改后的复审，值为当时的 epoch */
-  recheck?: number;
+  /** 返工说明无需修改或仅更新 PR 说明后的复审标识 */
+  recheck?: number | string;
 }
 
 export interface Claim {
@@ -148,7 +148,7 @@ export type JournalEvent = { round: number } & JournalEntry;
 export type JournalEntry =
   | { type: "adopted" }
   | { type: "rework"; cause: ReworkCause; head: string; feedback: string[] }
-  | { type: "rework-end"; result: "pushed" | "declined" }
+  | { type: "rework-end"; result: "pushed" | "updated" | "resolved" | "declined" }
   | { type: "stop"; reason: StopReason; voided?: number[] }
   | { type: "continue"; labelAt: Time }
   | { type: "done"; head: string }
@@ -255,7 +255,7 @@ export interface Limits {
 
 // ---- 动作：按顺序执行，前一个失败就不再往下 ----
 
-export type Prompt = "base" | "dev" | "rework" | "review" | "recheck" | "tidy" | "verdict" | "result";
+export type Prompt = "base" | "dev" | "rework" | "review" | "recheck" | "recheck-meta" | "tidy" | "verdict" | "result";
 
 export type Action =
   | { type: "label"; target: "issue" | "pr"; add: Label[]; remove: Label[] }

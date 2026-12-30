@@ -105,6 +105,8 @@ describe("提示词", () => {
     assert.match(second, /再审说明/);
     const recheck = reviewPrompt(ctx, { head: "abc", recheck: true, stacked: false, priorReview: true });
     assert.match(recheck, /复审说明/);
+    const recheckMeta = reviewPrompt(ctx, { head: "abc", recheck: "updated", stacked: false, priorReview: true });
+    assert.match(recheckMeta, /处理会话已回复完成/);
   });
 });
 

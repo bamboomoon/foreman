@@ -94,5 +94,7 @@ describe("写给人看的话", () => {
   });
   it("进度记录是人能看懂的列表", () => {
     assert.match(journalText([{ type: "rework", cause: "ci", head: "1234567890", feedback: [], round: 1 }, { type: "rework-end", result: "pushed", round: 1 }]), /修 CI（1234567）\n  - 已推送修改/);
+    assert.match(journalText([{ type: "rework", cause: "review", head: "1234567890", feedback: [], round: 1 }, { type: "rework-end", result: "updated", round: 1 }]), /返工：审核不过（1234567）\n  - 已完成（无代码提交）/);
+    assert.match(journalText([{ type: "rework", cause: "ci", head: "1234567890", feedback: [], round: 1 }, { type: "rework-end", result: "resolved", round: 1 }]), /修 CI（1234567）\n  - 问题已解决/);
   });
 });

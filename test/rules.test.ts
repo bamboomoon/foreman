@@ -54,7 +54,7 @@ const run = (t: Task, l: Local = local(), over: Partial<Context> = {}) =>
 const appended = (actions: Action[]) => actions.flatMap((a) => (a.type === "append" ? [a.entry] : []));
 const stopReason = (actions: Action[]) => appended(actions).flatMap((e) => (e.type === "stop" ? [e.reason] : []))[0];
 const started = (actions: Action[]) => actions.flatMap((a) => (a.type === "start" || a.type === "send" ? [a.prompt] : []));
-const verdict = (reviewer: string, pass: boolean, recheck?: number) => ({
+const verdict = (reviewer: string, pass: boolean, recheck?: number | string) => ({
   reviewer, head: "h1", pass, ...(recheck !== undefined && { recheck }),
 });
 const FAILED_A = [verdict("a", false), verdict("b", true)];
@@ -464,11 +464,12 @@ describe("返工", () => {
 
   test("原会话不在本机时开新会话", () => assert.equal(run(fixing(0)).at(-1)?.type, "start"));
 
-  test("结束后：有提交就重新检查，说明不用改就复审，都没有算失败", () => {
+  test("结束后：有提交就重新检查，说明不用改就复审，审核/评论无提交回复完成也放行，CI/冲突未解决算失败", () => {
     const ended = (outcome: Outcome) => local([worked("rework/0/1/0", outcome)]);
     assert.deepEqual(appended(run(fixing(0, "h2"), ended({ kind: "finished" }))), [{ type: "rework-end", result: "pushed" }]);
     assert.deepEqual(appended(run(fixing(0), ended({ kind: "declined" }))), [{ type: "rework-end", result: "declined" }]);
-    assert.equal(stopReason(run(fixing(0), ended({ kind: "finished" }))), "no_result");
+    assert.deepEqual(appended(run(fixing(0), ended({ kind: "finished" }))), [{ type: "rework-end", result: "updated" }]);
+    assert.equal(stopReason(run(checking({ head: "h1", ci: "failed", labels: { "auto:pr": 12, "auto:fixing": 13 } }, { type: "rework", cause: "ci", head: "h1", feedback: [] }), ended({ kind: "finished" }))), "no_result");
     assert.equal(stopReason(run(fixing(0), ended({ kind: "question" }))), "needs_answer");
   });
 
@@ -478,6 +479,82 @@ describe("返工", () => {
     assert.deepEqual(again.flatMap((a) => (a.type === "start" ? [`${a.prompt}:${a.reviewer}`] : [])), ["recheck:a"]);
     assert.equal(stopReason(run(checking({ verdicts: [...FAILED_A, verdict("a", false, 0)] }, ...declined))), "disputed");
     assert.deepEqual(appended(run(checking({ verdicts: [...FAILED_A, verdict("a", true, 0)] }, ...declined))), [{ type: "done", head: "h1" }]);
+  });
+
+  test("审核或人工评论返工无新提交但工作树干净回复 finished 时，由未通过的审核者复审；CI/冲突需实际解决", () => {
+    const ended = (n: number) => local([worked(`rework/0/${n}/0`, { kind: "finished" })]);
+    const entered = run(checking({ verdicts: FAILED_A }));
+    assert.deepEqual(appended(entered), [{ type: "rework", cause: "review", head: "h1", feedback: [] }]);
+
+    // 审核返工：无新提交但工作树干净回复 finished -> updated
+    const fixingMeta = checking(
+      { head: "h1", labels: { "auto:pr": 12, "auto:fixing": 13 }, verdicts: FAILED_A },
+      { type: "rework", cause: "review", head: "h1", feedback: [] },
+    );
+    assert.deepEqual(appended(run(fixingMeta, ended(1))), [{ type: "rework-end", result: "updated" }]);
+    // 工作树不干净时先 tidy，不直接 updated
+    assert.equal(run(fixingMeta, local([worked("rework/0/1/0", { kind: "finished" })], { clean: false, base: "ready" })).at(-1)?.type, "send");
+
+    // 回到 checking：只让未通过的 a 以 recheck-meta 复审，已通过的 b 不重审
+    const updated1: JournalEntry[] = [
+      { type: "rework", cause: "review", head: "h1", feedback: [] },
+      { type: "rework-end", result: "updated" },
+    ];
+    const recheck1 = run(checking({ verdicts: FAILED_A }, ...updated1));
+    assert.deepEqual(
+      recheck1.flatMap((a) => (a.type === "start" ? [`${a.prompt}:${a.reviewer}:${a.key}`] : [])),
+      ["recheck-meta:a:issue:1/1/review/0/h1/recheck-1/a/0"],
+    );
+    // 复审通过 -> 完成
+    assert.deepEqual(appended(run(checking({ verdicts: [...FAILED_A, verdict("a", true, "0:1")] }, ...updated1))), [{ type: "done", head: "h1" }]);
+
+    // 第一次复审仍不通过 -> 进入第二次返工，再次无提交完成 -> 第二次 recheck-meta
+    const afterReject1 = run(checking({ verdicts: [...FAILED_A, verdict("a", false, "0:1")] }, ...updated1));
+    assert.deepEqual(appended(afterReject1), [{ type: "rework", cause: "review", head: "h1", feedback: [] }]);
+    const updated2: JournalEntry[] = [
+      ...updated1,
+      { type: "rework", cause: "review", head: "h1", feedback: [] },
+      { type: "rework-end", result: "updated" },
+    ];
+    const recheck2 = run(checking({ verdicts: [...FAILED_A, verdict("a", false, "0:1")] }, ...updated2));
+    assert.deepEqual(
+      recheck2.flatMap((a) => (a.type === "start" ? [`${a.prompt}:${a.reviewer}:${a.key}`] : [])),
+      ["recheck-meta:a:issue:1/1/review/0/h1/recheck-2/a/0"],
+    );
+
+    // 人工评论返工无新提交但工作树干净回复 finished -> updated
+    const feedbackMeta = checking(
+      { head: "h1", labels: { "auto:pr": 12, "auto:fixing": 13 } },
+      { type: "rework", cause: "feedback", head: "h1", feedback: ["c1"] },
+    );
+    assert.deepEqual(appended(run(feedbackMeta, ended(1))), [{ type: "rework-end", result: "updated" }]);
+
+    // CI 仍失败 / 冲突仍在且无新提交 -> no_result
+    for (const cause of ["ci", "conflict"] as const) {
+      const unresolved = checking(
+        {
+          head: "h1",
+          ci: cause === "ci" ? "failed" : "passed",
+          mergeable: cause === "conflict" ? "conflict" : "clean",
+          labels: { "auto:pr": 12, "auto:fixing": 13 },
+        },
+        { type: "rework", cause, head: "h1", feedback: [] },
+      );
+      assert.equal(stopReason(run(unresolved, ended(1))), "no_result");
+    }
+
+    // CI 偶发失败重跑变绿、或冲突自行消失时，工作树干净且回复 finished -> resolved
+    const ciPassed = checking(
+      { head: "h1", ci: "passed", labels: { "auto:pr": 12, "auto:fixing": 13 } },
+      { type: "rework", cause: "ci", head: "h1", feedback: [] },
+    );
+    assert.deepEqual(appended(run(ciPassed, ended(1))), [{ type: "rework-end", result: "resolved" }]);
+
+    const conflictGone = checking(
+      { head: "h1", mergeable: "clean", labels: { "auto:pr": 12, "auto:fixing": 13 } },
+      { type: "rework", cause: "conflict", head: "h1", feedback: [] },
+    );
+    assert.deepEqual(appended(run(conflictGone, ended(1))), [{ type: "rework-end", result: "resolved" }]);
   });
 
   test("关掉返工：冲突等答复，CI 和审核不过算失败，评论不触发", () => {

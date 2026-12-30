@@ -76,6 +76,10 @@ const MUTANTS: Record<string, Core> = {
     ...core,
     plan: (tasks, me, limits) => core.plan(tasks.map((t) => ({ ...t, triage: undefined })), me, limits),
   },
+  CI没绿也算已解决: facts((t) => {
+    const last = t.journal.at(-1);
+    if (t.pr && last?.type === "rework" && last.cause === "ci") t.pr.ci = "passed";
+  }),
 };
 
 /** 次数上限很低时才容易走到 */

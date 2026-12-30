@@ -1,6 +1,6 @@
 import type { Claim, JournalEvent, StopReason, Task, Time } from "./model.ts";
 
-export type Rework = Extract<JournalEvent, { type: "rework" }> & { result?: "pushed" | "declined" };
+export type Rework = Extract<JournalEvent, { type: "rework" }> & { result?: "pushed" | "updated" | "resolved" | "declined" };
 
 /** 从进度记录算出的当前情况 */
 export interface Progress {

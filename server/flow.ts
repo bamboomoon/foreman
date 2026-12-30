@@ -269,7 +269,15 @@ class Decision {
     const result = this.writer(key, "rework", agent, row?.session !== "new");
     if (Array.isArray(result)) return result;
     if (result.kind === "declined") return this.unpushed(key) ?? [append({ type: "rework-end", result: "declined" })];
-    if (result.kind === "finished") return this.unpushed(key) ?? [append({ type: "stop", reason: "no_result" })];
+    if (result.kind === "finished") {
+      const unpushed = this.unpushed(key);
+      if (unpushed) return unpushed;
+      if (rework.cause === "review" || rework.cause === "feedback") return [append({ type: "rework-end", result: "updated" })];
+      const resolved =
+        (rework.cause === "ci" && this.pr!.ci === "passed") ||
+        (rework.cause === "conflict" && this.pr!.mergeable === "clean");
+      return [append(resolved ? { type: "rework-end", result: "resolved" } : { type: "stop", reason: "no_result" })];
+    }
     return [append({ type: "stop", reason: "needs_answer" })];
   }
 
@@ -296,20 +304,33 @@ class Decision {
 
   // ---- 审核 ----
 
-  /** 原来没过的审核者要对同一个提交复审：返工说明了无需修改，或者不返工而人要求继续 */
-  private rechecking(pr: PullRequest): boolean {
-    if (!this.ctx.settings.rework.enabled && this.p.epoch > 0) return true;
-    return this.p.reworks.some((r) => r.cause === "review" && r.head === pr.head && r.result === "declined");
+  /** 原来没过的审核者要对同一个提交复审：返工说明了无需修改、仅更新了 PR 说明，或者不返工而人要求继续 */
+  private recheckOf(pr: PullRequest): { mode: "declined" | "updated"; token: number | string; keyPart: string } | undefined {
+    if (!this.ctx.settings.rework.enabled && this.p.epoch > 0) {
+      return { mode: "declined", token: this.p.epoch, keyPart: "recheck" };
+    }
+    for (let i = this.p.reworks.length - 1; i >= 0; i--) {
+      const r = this.p.reworks[i]!;
+      if (r.cause !== "review" || r.head !== pr.head) continue;
+      if (r.result === "declined") return { mode: "declined", token: this.p.epoch, keyPart: "recheck" };
+      if (r.result === "updated") {
+        const n = i + 1;
+        return { mode: "updated", token: `${this.p.epoch}:${n}`, keyPart: `recheck-${n}` };
+      }
+    }
+    return undefined;
   }
 
   private verdictOf(reviewer: string, pr: PullRequest): boolean | undefined {
     const last = pr.verdicts.findLast((v) => v.reviewer === reviewer && v.head === pr.head);
-    if (last && !last.pass && this.rechecking(pr) && last.recheck !== this.p.epoch) return undefined;
+    const recheck = this.recheckOf(pr);
+    if (last && !last.pass && recheck && last.recheck !== recheck.token) return undefined;
     return last?.pass;
   }
 
   private reviewKey(reviewer: string, pr: PullRequest): string {
-    return `review/${this.p.epoch}/${pr.head}/${this.rechecking(pr) ? "recheck" : "first"}/${reviewer}`;
+    const recheck = this.recheckOf(pr);
+    return `review/${this.p.epoch}/${pr.head}/${recheck ? recheck.keyPart : "first"}/${reviewer}`;
   }
 
   /** 主审核会话撞到限额且备用模型可用时，允许停掉主会话改用备用模型 */
@@ -343,8 +364,9 @@ class Decision {
       if (othersWrote) return this.tidy(`tidy/${this.p.epoch}/${pr.head}`);
       return [{ type: "discard-reviews", sessions: found.map((f) => f.session.id) }];
     }
-    const recheck = this.rechecking(pr) ? { recheck: this.p.epoch } : {};
-    return found.map(({ reviewer, pass }) => ({ type: "verdict", verdict: { reviewer, head: pr.head, pass, ...recheck } }));
+    const recheck = this.recheckOf(pr);
+    const tag = recheck ? { recheck: recheck.token } : {};
+    return found.map(({ reviewer, pass }) => ({ type: "verdict", verdict: { reviewer, head: pr.head, pass, ...tag } }));
   }
 
   private review(missing: FlowSettings["reviewers"], pr: PullRequest): Action[] {
@@ -377,7 +399,8 @@ class Decision {
       } else if (failures > this.ctx.settings.retries) {
         return [append({ type: "stop", reason: "no_verdict" })];
       } else {
-        const prompt = this.rechecking(pr) ? "recheck" : "review";
+        const recheck = this.recheckOf(pr);
+        const prompt: Prompt = !recheck ? "review" : recheck.mode === "updated" ? "recheck-meta" : "recheck";
         actions.push(...this.start(`${activeBase}/${tried.length}`, prompt, "review", activeAgent, { reviewer: id, head: pr.head, ...(fallbackReason && { fallbackReason }) }));
       }
     }

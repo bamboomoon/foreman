@@ -46,7 +46,16 @@ export function journalText(events: JournalEvent[]): string {
   const lines = events.flatMap((e) => {
     switch (e.type) {
       case "rework": return [`- ${e.cause === "review" ? "返工：审核不过" : FIX[e.cause]}（${e.head.slice(0, 7)}）`];
-      case "rework-end": return [e.result === "pushed" ? "  - 已推送修改" : "  - 说明无需修改"];
+      case "rework-end":
+        return [
+          e.result === "pushed"
+            ? "  - 已推送修改"
+            : e.result === "updated"
+              ? "  - 已完成（无代码提交）"
+              : e.result === "resolved"
+                ? "  - 问题已解决"
+                : "  - 说明无需修改",
+        ];
       case "stop": return [`- 停下：${STOP[e.reason].what}`];
       case "continue": return ["- 人要求继续，次数从零算"];
       case "done": return [`- 全部通过（${e.head.slice(0, 7)}）`];

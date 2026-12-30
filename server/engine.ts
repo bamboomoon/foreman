@@ -530,7 +530,14 @@ export class Engine {
         }
         if (entry.type === "rework-end") {
           const report = reportOf(local, `${ref}/${round}/rework/${progressOf(task).epoch}/${progressOf(task).reworks.length}/`);
-          const title = entry.result === "declined" ? "回应：无需修改" : "回应：已修改";
+          const title =
+            entry.result === "declined"
+              ? "回应：无需修改"
+              : entry.result === "updated"
+                ? "回应：已处理（无代码提交）"
+                : entry.result === "resolved"
+                  ? "回应：问题已解决"
+                  : "回应：已修改";
           if (report) await forge.note(pr!, `reply:${id}`, entry.result, `**${title}**\n\n${report}`, { forSessions: true });
         }
         await forge.append(ref, pr, entry, round);
@@ -581,11 +588,13 @@ export class Engine {
       case "dev": return devPrompt(c, prompts.dev);
       case "rework": return reworkPrompt(c, { cause: reworks.at(-1)!.cause, attempt: reworks.length }, prompts.rework);
       case "review":
-      case "recheck": {
+      case "recheck":
+      case "recheck-meta": {
         const isFallback = key?.split("/")[7] === "fallback";
         const template = (isFallback ? prompts.reviewerFallbacks?.[reviewer!] : undefined) ?? prompts.reviewers[reviewer!];
         const priorReview = snapshot.task.pr!.verdicts.findLast((v) => v.reviewer === reviewer && v.head !== head)?.pass === false;
-        return reviewPrompt(c, { head: head!, recheck: prompt === "recheck", stacked: snapshot.task.pr!.stacked, priorReview }, template);
+        const recheck = prompt === "recheck-meta" ? "updated" : prompt === "recheck" ? "declined" : false;
+        return reviewPrompt(c, { head: head!, recheck, stacked: snapshot.task.pr!.stacked, priorReview }, template);
       }
       case "tidy": return tidyPrompt(c);
       case "verdict": return verdictPrompt(head!);

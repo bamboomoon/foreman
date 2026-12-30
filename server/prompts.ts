@@ -81,16 +81,18 @@ export function reworkPrompt(c: PromptContext, o: { cause: ReworkCause; attempt:
   );
 }
 
-export function reviewPrompt(c: PromptContext, o: { head: string; recheck: boolean; stacked: boolean; priorReview?: boolean }, template = DEFAULT_PROMPTS.review): string {
+export function reviewPrompt(c: PromptContext, o: { head: string; recheck: boolean | "declined" | "updated"; stacked: boolean; priorReview?: boolean }, template = DEFAULT_PROMPTS.review): string {
   const base = `origin/${c.snapshot.base ?? c.trunk}`;
   const targetItems = [
     `- 待审提交：\`${o.head}\`（工作区已停在此提交）`,
     `- 差异范围：\`git diff ${base}...${o.head}\``,
     `- 关联需求：${c.snapshot.task.issue ? `Issue #${number(c)}` : `${c.words.pr} 正文`}`,
     o.stacked && `- 叠层说明：目标分支包含未合并前置，不审前置自身改动，但解冲突产生的合并提交需一起审。`,
-    o.recheck
-      ? `- 复审说明：代码未变，改代码会话回应无需修改；读上一轮审核意见与回应，只核对上一轮问题是否被合理回应，不找新问题。`
-      : o.priorReview && `- 再审说明：先核对上一轮提出的问题是否已修好。`,
+    o.recheck === "updated"
+      ? `- 复审说明：代码未变，但处理会话已回复完成（例如更新了 ${c.words.pr} 说明或其他非代码项）；读最新 ${c.words.pr} 说明、上一轮审核意见与回应，只核对上一轮问题是否已解决，不找新问题。`
+      : o.recheck
+        ? `- 复审说明：代码未变，改代码会话回应无需修改；读上一轮审核意见与回应，只核对上一轮问题是否被合理回应，不找新问题。`
+        : o.priorReview && `- 再审说明：先核对上一轮提出的问题是否已修好。`,
   ].filter(Boolean);
   return join(
     custom(c, template, `审核 ${prOf(c)}。`),
