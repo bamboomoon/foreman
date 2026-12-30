@@ -1,5 +1,5 @@
 /**
- * Alma 本机 HTTP 通信与工作树管理，供 AlmaTool 和 AlmaHerdrTool 共用。
+ * Alma 本机 HTTP 通信与工作树管理。
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
