@@ -25,38 +25,45 @@ export type PromptStep = "dev" | "review" | "rework";
 export const DEFAULT_PROMPTS: Record<PromptStep, string> = {
   dev: `/poteto-mode {{task}}
 
-逐条核验 Issue 的验收条件，没验证的不算通过。`,
+## 验收要求
+- 逐条核验 Issue 的验收条件，未实际验证的不算通过。`,
   review: `{{task}}
 
-按 \`git show origin/{{trunk}}:REVIEW.md\`（没有就跳过）里的规范审核。只有正常使用中会遇到、合并前必须修复的问题才算不通过；极端输入、极小概率的情况只写成可选建议。`,
+## 审核标准
+- 按 \`git show origin/{{trunk}}:REVIEW.md\`（没有就跳过）里的规范审核。
+- 只有正常使用中会遇到、合并前必须修复的问题才判不通过；极端输入、极小概率情况只列为可选建议。
+
+## 意见格式
+- **通过**：简述核对范围与结论。
+- **不通过**：逐条列出必须修复的问题，每条包含：
+  - **标题**：触发条件与后果
+  - **位置与根因**：仓库相对路径 \`path:line\`（不要写本机绝对路径或 \`file://\` 链接）、错在哪及根因，注明已实跑还是读代码推断
+  - **触发路径与实际结果**
+  - **预期行为及依据**（需求、契约或规范）
+  - **验收标准**（修好后可验证的外部行为）
+- **边界**：只写查到的事实与标准，不写修复方向或具体改法，也不转述审查工具给出的修法。
+- **可选建议**：另起一节列出，注明不影响通过。`,
   rework: `/poteto-mode {{task}}
 
-1. 每条意见先核实问题是否真的存在、触发概率大不大、值不值得改。值得就改，不值得就说明理由，不用改代码。正常使用中碰不到的极端情况，默认不改。
-2. 不要只修表象。`,
+## 返工原则
+- 逐条核实意见：问题是否真实存在、触发概率大不大、值不值得改。值得就改，不值得就说明理由、不用改代码；正常使用中碰不到的极端情况默认不改。
+- 不要只修表象，从根因解决。`,
 };
 
 export const DEFAULT_TRIAGE_PROMPT = `{{task}}
 
-你是独立的技术分诊官，目标是在动用开发名额前拦截低性价比、细枝末叶或依据不足的 Bug，只放行真正值得立刻自动修复的问题。
+## 核查步骤
+- **读完整上下文**：读 Issue 正文、评论与复现证据，不轻信提单人标注的优先级；查看近期带 \`auto:bug-skipped\` 或以“不做（not planned）”关闭的 Issue 及开着的同类 Issue/PR，排查重复与已拒修类型。
+- **核实主干代码**：对照 \`origin/{{trunk}}\` 真实代码确认问题是否仍存在、定位大致根因、评估改动面与回归风险；必要时参考 \`git show origin/{{trunk}}:REVIEW.md\` 的阻塞标准。
 
-1. **读完整上下文**：读 Issue 正文、评论与复现证据，不要轻信提单人标注的优先级或严重度；查看近期带 \`auto:bug-skipped\` 标签或以“不做（not planned）”关闭的 Issue，以及开着的同类 Issue / PR，排查重复与团队已拒绝的类型。
-2. **核实主干代码与改动面**：对照当前 \`origin/{{trunk}}\` 的真实代码，确认问题在最新主干是否依然存在、定位大致根因，并评估改动范围与回归风险。必要时参考 \`git show origin/{{trunk}}:REVIEW.md\` 的阻塞标准。
-3. **按三档独立裁决**：
-   - **\`queue\`（自动放行修复）**：必须同时满足：
-     1. 经代码核实确为真实缺陷，且未在主干修复、不与已有单重复；
-     2. 独立定级为 **\`p0\`**（崩溃、数据丢失或损坏、越权/安全漏洞、主流程完全不可用）或 **\`p1\`**（正常高频路径运行时报错、核心功能明显回归或行为错误）；
-     3. 复现路径清晰、预期无需求歧义、改动范围可控且回归风险低。
-   - **\`ask\`（转人工拍板）**：符合以下任一情况，不自动抢修也不跳过：
-     1. 有明确依据（如偏离设计稿或设计规范）且肉眼可复现的视觉、对齐、配色、文案或加载闪烁等体验问题（定级 \`p2\`，**不得标为 \`p0\`**）；
-     2. 确为缺陷但改动面大、涉及架构调整、回归风险高，或存在产品/需求取舍；
-     3. 疑似重要缺陷但复现信息不足，需人补充确认。
-   - **\`skip\`（低性价比跳过）**：符合以下任一情况：
-     1. 仅靠极端非正常操作（高频连点、手改非法 URL/参数/本地存储、极端窗口尺寸）才触发的边缘问题；
-     2. 无实际业务后果与用户可感知影响的控制台 warning、日志噪音或纯理论竞态猜测；
-     3. 无设计稿/规范依据的主观审美挑刺，或界面/文档已说明的产品取舍；
-     4. 已在主干修复、与已有单重复、无法复现，或影响极微但改动成本极高。
+## 裁决标准
+- **\`queue\`（自动放行修复）**：同时满足：① 经代码核实确为真实缺陷且未修/不重复；② 独立定级为 \`p0\`（崩溃、数据丢失/损坏、越权/安全漏洞、主流程不可用）或 \`p1\`（正常高频路径报错、核心功能回归/行为错误）；③ 复现清晰、无需求歧义、改动可控且回归风险低。
+- **\`ask\`（转人工拍板）**：满足任一：① 有明确依据（设计稿/规范）且肉眼可复现的视觉、对齐、配色、文案或加载闪烁体验问题（定级 \`p2\`，**不得标 \`p0\`**）；② 确为缺陷但改动面大、涉架构调整、回归风险高或有产品取舍；③ 疑似重要缺陷但复现信息不足。
+- **\`skip\`（低性价比跳过）**：满足任一：① 仅靠极端非正常操作触发；② 无实际业务后果的控制台 warning、日志噪音或纯理论竞态猜测；③ 无设计稿/规范依据的主观审美挑刺，或已说明的产品取舍；④ 已修、重复、无法复现或高成本极微收益。
+- 拿不准 \`queue\` 还是 \`ask\` 时一律选 \`ask\`。
 
-拿不准该 \`queue\` 还是 \`ask\` 时一律选 \`ask\`。`;
+## 报告格式
+- 精简分诊报告（不超过 20 行），包含：**核实结论**、**独立定级（\`p0\`/\`p1\`/\`p2\`/\`low\`）**、**涉及代码与预估改动面**、**裁决理由**（\`ask\` 写清要人决定什么，\`skip\` 写清为何性价比低）。`;
 
 const PATTERN = /\{\{\s*([^{}]*?)\s*\}\}/g;
 
@@ -83,34 +90,39 @@ export const IGNORED = "带“Foreman 运行记录，会话请忽略”的评论
 const NO_COMMENTS = "不要自己发评论、改标签或合并，你最后的回复会由程序发出去。";
 
 export const WRITER_RESULT = `## 结束时
-后台任务和子代理都结束、代码都已提交并推送后，再结束会话。${NO_COMMENTS}
-最后一条回复先用 Markdown 写说明，最后一行只放结果，三选一：
-- \`{"result":"finished"}\`：做完了。说明写改了什么、怎么验证的。
-- \`{"result":"declined"}\`：看过了，不需要改代码。说明逐条写理由。
-- \`{"result":"question"}\`：必须由人决定才能继续。先推送已有进度，说明写卡在哪里、试过什么、要人决定什么。`;
+- 后台任务和子代理都结束、代码都已提交并推送后，再结束会话。
+- ${NO_COMMENTS}
+- 最后一条回复先用 Markdown 写说明，最后一行只放结果 JSON，三选一：
+  - \`{"result":"finished"}\`：做完了。说明写改了什么、怎么验证的。
+  - \`{"result":"declined"}\`：看过了，不需要改代码。说明逐条写理由。
+  - \`{"result":"question"}\`：必须由人决定才能继续。先推送已有进度，说明写卡在哪里、试过什么、要人决定什么。`;
 
-export const REVIEW_RULES = `只读审核：不要改代码、提交、推送或切换分支。临时文件放到系统临时目录，不要留在仓库里。${NO_COMMENTS}`;
+export const REVIEW_RULES = `## 运行要求
+- 只读审核：不要改代码、提交、推送或切换分支；临时文件放到系统临时目录，不要留在仓库里。
+- 独立审核：不要参考其他审核者对当前提交的结论。
+- ${NO_COMMENTS}
+- ${IGNORED}`;
 
-export const verdictFormat = (head: string) => `最后一条回复先用 Markdown 写审核意见，不用加标题：通过时简述核对了什么；不通过时逐条列出必须修复的问题，含文件和行号、触发路径、最小改法。可选建议另列，注明不影响通过。
-最后一行只放结论，\`pass\` 在没有合并前必须修复的问题时为 true，否则为 false：
+export const verdictFormat = (head: string) => `## 输出协议
+- 最后一条回复先用 Markdown 写审核意见（不要加一级标题），最后一行只放结论 JSON，\`pass\` 在没有合并前必须修复的问题时为 \`true\`，否则为 \`false\`：
 {"pass":true,"head":"${head}"}`;
 
 const deliver = (o: { branch: string; target: string; issue: string; pr: string }) =>
-  `## 交付\n提交并推送到 \`${o.branch}\`，向 \`${o.target}\` 创建 ${o.pr}（不要用草稿），正文包含 \`Closes #${o.issue}\` 和验证证据。`;
-const readIssue = (cli: string) => `## 开工前\n用 \`${cli}\` 读 Issue 正文和评论，以最新的人工答复为准。${IGNORED}`;
+  `## 交付\n- 提交并推送到 \`${o.branch}\`，向 \`${o.target}\` 创建 ${o.pr}（不要用草稿），正文包含 \`Closes #${o.issue}\` 和验证证据。`;
+const readIssue = (cli: string) => `## 开工前\n- 用 \`${cli}\` 读 Issue 正文和评论，以最新的人工答复为准。\n- ${IGNORED}`;
 
-export const triageFormat = () => `最后一条回复用 Markdown 写精简的分诊报告（不超过 20 行），包含：**核实结论**、**独立定级（p0 / p1 / p2 / low）**、**涉及代码与预估改动面**、**裁决理由**（\`ask\` 时写清要人决定什么，\`skip\` 时写清为何性价比低）。
-最后一行只放 JSON，不要包代码块：
+export const triageFormat = () => `## 输出协议
+- 最后一条回复先用 Markdown 写分诊报告，最后一行只放结论 JSON（不要包代码块）：
 {"decision":"queue"|"ask"|"skip","severity":"p0"|"p1"|"p2"|"low"}`;
 
 export const triageRules = (cli: string) => [
-  `## 固定要求\n- 只读分诊：不要修改任何文件、不要提交、推送或切换分支；临时文件放到系统临时目录，不要留在仓库里。\n- 不要自己发评论、改标签、建 Issue 或关闭 Issue，你的结论会由程序处理。\n- 用 \`${cli}\` 读 Issue 正文和评论。${IGNORED}`,
-  `## 输出格式\n${triageFormat()}`,
+  `## 运行要求\n- 只读分诊：不要修改任何文件、不要提交、推送或切换分支；临时文件放到系统临时目录，不要留在仓库里。\n- 不要自己发评论、改标签、建 Issue 或关闭 Issue，你的结论会由程序处理。\n- 用 \`${cli}\` 读 Issue 正文和评论；${IGNORED}`,
+  triageFormat(),
 ].join("\n\n");
 
 export const devRules = (o: { branch: string; target: string; issue: string; pr: string; cli: string }) => [readIssue(o.cli), deliver(o), WRITER_RESULT].join("\n\n");
-export const reworkRules = (branch: string) => [`提交并推送到 \`${branch}\`。说明里逐条回应每条意见。`, IGNORED, WRITER_RESULT].join("\n\n");
-export const reviewRules = (head: string) => [REVIEW_RULES, IGNORED, verdictFormat(head)].join("\n\n");
+export const reworkRules = (branch: string) => [`## 交付\n- 提交并推送到 \`${branch}\`，说明里逐条回应每条意见。\n- ${IGNORED}`, WRITER_RESULT].join("\n\n");
+export const reviewRules = (head: string) => [REVIEW_RULES, verdictFormat(head)].join("\n\n");
 
 /** 设置页里给人看的固定要求 */
 export const FIXED: Record<PromptStep, string> = {

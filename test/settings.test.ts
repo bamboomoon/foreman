@@ -6,9 +6,11 @@ import { describe, it } from "node:test";
 import { createSettingsIssue, inspect } from "../server/admin.ts";
 import type { Forge } from "../server/forge/forge.ts";
 import { repoIn } from "../server/git.ts";
+import { reviewPrompt, type PromptContext } from "../server/prompts.ts";
 import { Loader } from "../server/setup.ts";
 import { parseTeam, renderTeam, TeamStore } from "../server/team.ts";
-import { DEFAULT_PROMPTS, fill, unknownPlaceholders } from "../shared/prompts.ts";
+import { JOB_TEMPLATES, unknownJobPlaceholders } from "../shared/jobs.ts";
+import { DEFAULT_PROMPTS, DEFAULT_TRIAGE_PROMPT, FIXED, FIXED_TRIAGE, fill, unknownPlaceholders, unknownTriagePlaceholders } from "../shared/prompts.ts";
 import { machineSchema, teamSchema, type Team } from "../shared/settings.ts";
 
 const team = (over: Record<string, unknown> = {}): Team => teamSchema.parse(over);
@@ -68,8 +70,38 @@ describe("提示词", () => {
   });
   it("默认提示词里的占位符都认识，写错的不能保存", () => {
     for (const text of Object.values(DEFAULT_PROMPTS)) assert.deepEqual(unknownPlaceholders(text), []);
+    assert.deepEqual(unknownTriagePlaceholders(DEFAULT_TRIAGE_PROMPT), []);
+    for (const job of JOB_TEMPLATES) assert.deepEqual(unknownJobPlaceholders(job.prompt), []);
     const saved = teamSchema.safeParse({ ...team(), rework: { prompt: "{{isue}}" } });
     assert.match(saved.error!.issues[0]!.message, /isue/);
+  });
+  it("审核系统固定段不写具体修法，默认模板约束只报事实并按首轮/再审输出", () => {
+    assert.ok(!FIXED.review.includes("最小改法"));
+    assert.ok(!FIXED_TRIAGE.includes("不超过 20 行"));
+    assert.match(DEFAULT_PROMPTS.review, /不写修复方向/);
+    assert.match(DEFAULT_PROMPTS.review, /仓库相对路径/);
+    const verifyJob = JOB_TEMPLATES.find((j) => j.id === "verify-skill")!;
+    assert.ok(!verifyJob.prompt.includes("核对 {{repo}} 的验证技能"));
+    const reviewRulesJob = JOB_TEMPLATES.find((j) => j.id === "review-rules")!;
+    assert.ok(!reviewRulesJob.prompt.includes("/poteto-mode"));
+    const ctx = {
+      repo: "o/r",
+      words: { platform: "GitHub", cli: "gh", pr: "PR" },
+      trunk: "main",
+      resuming: false,
+      snapshot: {
+        branch: "auto/issue-1",
+        upstream: [],
+        task: { ref: "issue:1", issue: { number: 1 }, pr: { number: 2, head: "abc", stacked: false, verdicts: [] } },
+      },
+    } as unknown as PromptContext;
+    const first = reviewPrompt(ctx, { head: "abc", recheck: false, stacked: false, priorReview: false });
+    assert.ok(!first.includes("再审说明"));
+    assert.ok(!first.includes("复审说明"));
+    const second = reviewPrompt(ctx, { head: "def", recheck: false, stacked: false, priorReview: true });
+    assert.match(second, /再审说明/);
+    const recheck = reviewPrompt(ctx, { head: "abc", recheck: true, stacked: false, priorReview: true });
+    assert.match(recheck, /复审说明/);
   });
 });
 
