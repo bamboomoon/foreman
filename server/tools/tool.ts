@@ -43,7 +43,7 @@ export interface Tool {
   open(request: PlaceRequest): Promise<Place>;
   /** 删掉工作树，会话记录留着。有未提交的内容时必须报错，不能强删 */
   archive(place: string): Promise<void>;
-  /** 工作区里的全部会话，包括人开的和归档了的，不包括子代理 */
+  /** 工作区里的全部可续接会话（含人开的与休眠态，具体是否包含归档态视工具能力而定），不包括子代理 */
   sessions(place: string): Promise<ToolSession[]>;
   /** 完整的会话记录，按时间排。消息要带上发送时给的编号 */
   entries(session: string): Promise<Entry[]>;

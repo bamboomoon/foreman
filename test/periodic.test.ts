@@ -437,6 +437,79 @@ test("runNow 启动过程中并发触发 round() 不会重复启动第二个会�
   assert.equal(startCalls, 1);
 });
 
+test("双击并发 runNow()（在 runs() 返回前）与 begin() 进行中并发 runNow() 均只启动一次", async () => {
+  const now = START + 3 * HOUR;
+  // 1) 双击并发 runNow()：首次还在 await sessions.runs() 期间，二次必须立即被 launching 拦截
+  {
+    let releaseRuns!: () => void;
+    const runsGate = new Promise<void>((resolve) => (releaseRuns = resolve));
+    let runsCalls = 0;
+    let startCalls = 0;
+    let body = renderRecord(job(), { runs: [] });
+    const forge = {
+      issueBody: async () => body,
+      setIssueBody: async (_n: number, b: string) => { body = b; },
+      label: async () => {},
+      runClaims: async () => [],
+      claimRun: async () => {},
+      dropRunClaims: async () => {},
+    } as unknown as Forge;
+    const sessions = {
+      trunkHead: async () => "head",
+      runs: async () => {
+        if (++runsCalls === 1) await runsGate;
+        return [];
+      },
+      startRun: async () => { startCalls++; },
+      settleRun: async () => {},
+    } as unknown as Sessions;
+    const project: PeriodicProject = { repo: "o/r", trunk: "main", dryRun: false, jobs: [job({ enabled: false })], joinJobs: true, forge, sessions };
+    const periodic = new Periodic({ log: () => {}, now: () => now, wait: async () => {} });
+
+    const first = periodic.runNow(project, { machine: { id: "m", name: "甲" }, pause: "off" }, "qa");
+    // 未 await 任何微任务，直接发起第二次 runNow()
+    const second = periodic.runNow(project, { machine: { id: "m", name: "甲" }, pause: "off" }, "qa");
+    await assert.rejects(() => second, /正在启动中/);
+    assert.equal(periodic.cards([project], now)[0]!.canRun, false);
+    releaseRuns();
+    await first;
+    assert.equal(startCalls, 1);
+  }
+
+  // 2) 到点自动 begin() 正在认领/等待期间，用户点 runNow() 必须被拦截
+  {
+    let releaseWait!: () => void;
+    const waitGate = new Promise<void>((resolve) => (releaseWait = resolve));
+    let startCalls = 0;
+    let body = renderRecord(job(), { runs: [] });
+    const claims: RunClaim[] = [];
+    const forge = {
+      issueBody: async () => body,
+      setIssueBody: async (_n: number, b: string) => { body = b; },
+      label: async () => {},
+      runClaims: async () => [...claims],
+      claimRun: async (_n: number, machine: { id: string }, slot: number) => { claims.push({ id: claims.length + 1, machine: machine.id, slot }); },
+      dropRunClaims: async () => {},
+    } as unknown as Forge;
+    const sessions = {
+      trunkHead: async () => "head",
+      runs: async () => [],
+      startRun: async () => { startCalls++; },
+      settleRun: async () => {},
+    } as unknown as Sessions;
+    const project: PeriodicProject = { repo: "o/r", trunk: "main", dryRun: false, jobs: [job({ enabled: true })], joinJobs: true, forge, sessions };
+    const periodic = new Periodic({ log: () => {}, now: () => now, wait: () => waitGate });
+
+    const roundP = periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "off" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(periodic.cards([project], now)[0]!.canRun, false);
+    await assert.rejects(() => periodic.runNow(project, { machine: { id: "m", name: "甲" }, pause: "off" }, "qa"), /正在启动中/);
+    releaseWait();
+    await roundP;
+    assert.equal(startCalls, 1);
+  }
+});
+
 test("多台机器随机抢：每次只跑一遍，都有结果", async () => {
   for (let seed = 0; seed < Number(process.env["SEEDS"] ?? 60); seed++) await simulate(seed).catch((e: Error) => { throw new Error(`seed ${seed}：${e.message}`, { cause: e }); });
 });

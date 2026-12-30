@@ -181,10 +181,11 @@ export class Periodic {
     if (job.issue === undefined) throw new Error("还没有记录 Issue，到设置页保存一次");
     const key = keyOf(project, job);
     if (this.launching.has(key)) throw new Error("正在启动中，请稍候");
-    if ((await project.sessions.runs()).some((r) => r.mark.job === id)) throw new Error("上一次还没跑完");
-    const slot = this.o.now();
+    // 在任何 await 之前同步占位，杜绝双击 runNow() 或与 begin() 的 TOCTOU 竞态
     this.launching.add(key);
     try {
+      if ((await project.sessions.runs()).some((r) => r.mark.job === id)) throw new Error("上一次还没跑完");
+      const slot = this.o.now();
       await project.forge.claimRun(job.issue, ctx.machine, slot, claimText(ctx, slot));
       await this.launch(project, ctx, job, slot, parseRecord(await project.forge.issueBody(job.issue)), true);
       const [run] = (await project.sessions.runs()).filter((r) => r.mark.job === id);
@@ -208,7 +209,7 @@ export class Periodic {
       const next = job.enabled ? nextSlot(job, now) : undefined;
       return {
         repo: p.repo, id: job.id, name: job.name, enabled: job.enabled, model: job.model, days: job.days, time: job.time, timezone: job.timezone,
-        canRun: !p.dryRun && job.issue !== undefined && !seen?.active,
+        canRun: !p.dryRun && job.issue !== undefined && !seen?.active && !this.launching.has(key),
         ...(job.issue !== undefined && { issue: job.issue }),
         ...(next !== undefined && { next }),
         ...(last && {
@@ -271,37 +272,43 @@ export class Periodic {
     const { forge, joinJobs } = project;
     const { issue } = job;
     const slot = this.due(project, job);
-    if (slot === undefined || issue === undefined || ctx.pause !== "off" || !joinJobs) return false;
-    const settle = () => { this.settled.set(keyOf(project, job), slot); return false; };
-    // 等额度的不再等，换成新的一次；还在跑的等它跑完
-    for (const run of own) {
-      if (run.session?.state !== "quota") return false;
-      await this.finish(project, ctx, run, "failed", "模型额度用完，到下一次运行时还没继续。");
-      own.splice(own.indexOf(run), 1);
-    }
-
-    let { claims, record } = await this.state(forge, issue);
-    if (!record.runs.some((r) => r.slot === slot) && !winnerOf(claims, slot)) {
-      await forge.claimRun(issue, ctx.machine, slot, claimText(ctx, slot));
-      await this.o.wait();
-      ({ claims, record } = await this.state(forge, issue));
-    }
-    const mine = claims.filter((c) => c.slot === slot && c.machine === ctx.machine.id).map((c) => c.id);
-    const known = record.runs.find((r) => r.slot === slot);
-    if (known) {
-      // 会话开过，本机却找不到了：工作区被人归档或删掉
-      if (!ended(known) && known.machine === ctx.machine.id) {
-        await this.write(forge, job, issue, { ...known, status: "failed", endedAt: this.o.now(), report: "工作区不见了，没有结果。" });
+    const key = keyOf(project, job);
+    if (slot === undefined || issue === undefined || ctx.pause !== "off" || !joinJobs || this.launching.has(key)) return false;
+    const settle = () => { this.settled.set(key, slot); return false; };
+    this.launching.add(key);
+    try {
+      // 等额度的不再等，换成新的一次；还在跑的等它跑完
+      for (const run of own) {
+        if (run.session?.state !== "quota") return false;
+        await this.finish(project, ctx, run, "failed", "模型额度用完，到下一次运行时还没继续。");
+        own.splice(own.indexOf(run), 1);
       }
-      await forge.dropRunClaims(mine);
-      return settle();
+
+      let { claims, record } = await this.state(forge, issue);
+      if (!record.runs.some((r) => r.slot === slot) && !winnerOf(claims, slot)) {
+        await forge.claimRun(issue, ctx.machine, slot, claimText(ctx, slot));
+        await this.o.wait();
+        ({ claims, record } = await this.state(forge, issue));
+      }
+      const mine = claims.filter((c) => c.slot === slot && c.machine === ctx.machine.id).map((c) => c.id);
+      const known = record.runs.find((r) => r.slot === slot);
+      if (known) {
+        // 会话开过，本机却找不到了：工作区被人归档或删掉
+        if (!ended(known) && known.machine === ctx.machine.id) {
+          await this.write(forge, job, issue, { ...known, status: "failed", endedAt: this.o.now(), report: "工作区不见了，没有结果。" });
+        }
+        await forge.dropRunClaims(mine);
+        return settle();
+      }
+      if (winnerOf(claims, slot)?.machine !== ctx.machine.id) {
+        await forge.dropRunClaims(mine);
+        return settle();
+      }
+      await this.launch(project, ctx, job, slot, record, false);
+      return true;
+    } finally {
+      this.launching.delete(key);
     }
-    if (winnerOf(claims, slot)?.machine !== ctx.machine.id) {
-      await forge.dropRunClaims(mine);
-      return settle();
-    }
-    await this.launch(project, ctx, job, slot, record, false);
-    return true;
   }
 
   /** 先读认领再读正文：获胜者先写正文再删认领，这样读不会两头落空 */
@@ -343,7 +350,14 @@ export class Periodic {
       // 建好工作区就崩溃了，接着开；编号固定，不会重复
       const job = project.jobs.find((j) => j.id === mark.job);
       if (!job) return { done: await this.finish(project, ctx, run, "failed", "会话没开起来，任务已经删掉。") };
-      await this.launch(project, ctx, job, mark.slot, parseRecord(await forge.issueBody(mark.issue)), true);
+      const key = keyOf(project, job);
+      if (this.launching.has(key)) return { done: false, phase: "正在启动会话" };
+      this.launching.add(key);
+      try {
+        await this.launch(project, ctx, job, mark.slot, parseRecord(await forge.issueBody(mark.issue)), true);
+      } finally {
+        this.launching.delete(key);
+      }
       return { done: false, phase: "正在启动会话" };
     }
     if (session.state === "quota") {

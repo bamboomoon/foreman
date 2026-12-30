@@ -249,6 +249,7 @@ class FakeAlmaHerdr {
 describe("AlmaHerdrTool", () => {
   let root: string;
   let repo: string;
+  let url: string;
   let fake: FakeAlmaHerdr;
   let tool: AlmaHerdrTool;
 
@@ -263,7 +264,7 @@ describe("AlmaHerdrTool", () => {
     execFileSync("git", ["commit", "-qm", "init"], { cwd: repo });
 
     fake = new FakeAlmaHerdr();
-    const url = await fake.listen();
+    url = await fake.listen();
     tool = new AlmaHerdrTool({ url, worktrees: join(root, "worktrees"), confirmMs: 1_000 });
   });
 
@@ -572,6 +573,20 @@ describe("AlmaHerdrTool", () => {
     // 兼容尾随 <system-reminder> 和缩进，以及旧前缀被 <command-message> 包装
     assert.equal(extractMessageId("hi\n  <!-- foreman:id=k1 -->\n<system-reminder>note</system-reminder>"), "k1");
     assert.equal(extractMessageId("<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args><!-- foreman:id=k2 -->\nhi</command-args>"), "k2");
+
+    // 正文里引用了 <system-reminder> 且末尾又被 CLI 追加了真实 <system-reminder> 时，绝不能吞掉中间的 foreman:id
+    const quotedReminder = [
+      "正文提到了 <system-reminder>旧提醒</system-reminder> 和未闭合的 <system-reminder>",
+      "<!-- foreman:id=real-reminder-id -->",
+      "<system-reminder>CLI 尾部追加提醒</system-reminder>",
+    ].join("\n");
+    assert.equal(extractMessageId(quotedReminder), "real-reminder-id");
+    const quotedEnv = [
+      "正文引用 <environment_context>foo</environment_context>",
+      "<!-- foreman:id=real-env-id -->",
+      "<environment_context>bar</environment_context>",
+    ].join("\n");
+    assert.equal(extractMessageId(quotedEnv), "real-env-id");
   });
 
   it("sessions() 不暴露无法 send 的已归档会话（避免同分支重开死锁），且归档后 entries() 仍可读", async () => {
@@ -609,14 +624,31 @@ describe("AlmaHerdrTool", () => {
   it("stop() 在 escape 无效时升级强制休眠；若持续无法停下（含 sleep 返回 busy）则超时报错", async () => {
     const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-12", from: "main", title: "#12" });
     const sid = await tool.start(place.id, { id: "foreman:r:stop-fail", agent: { model: "agy/gemini-helium-low", account: "agy" }, title: "开发", text: "跑" });
+
+    // 1) escape 无效（pane 一直保持 working），但 /api/herdr/sleep { force: true } 生效 -> 应自动升级并成功停下
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) => {
+      if (m === "POST" && p === "/api/herdr/rpc" && b["method"] === "pane.send_keys") {
+        fake.rpcCalls.push({ method: String(b["method"]), params: (b["params"] ?? {}) as Record<string, unknown> });
+        return { status: 200, data: { ok: true } };
+      }
+      return orig(m, p, q, b);
+    };
+    await tool.stop(sid);
+    assert.ok(fake.sleepCalls.some((c) => c.pane === sid && c.force === true), "escape 无效时必须升级为强制 sleep");
+    fake["handle"] = orig;
+
+    // 2) escape 与 sleep 均无效 -> 必须实际升级调用过 sleep，然后超时报错
+    await tool.send(sid, "foreman:r:stop-fail-2", "继续跑");
+    fake.sleepCalls.length = 0;
     fake.ignoreStop = true;
     await assert.rejects(() => tool.stop(sid), /没有停下这个会话/);
+    assert.ok(fake.sleepCalls.some((c) => c.pane === sid && c.force === true), "超时前必须已尝试升级强制 sleep");
 
-    // 即使 status=idle，若 /api/herdr/sleep 返回 busy（仍有后台子进程），也不能静默报停妥
+    // 3) 即使 status=idle，若 /api/herdr/sleep 返回 busy（仍有后台子进程），也不能静默报停妥
     fake.ignoreStop = false;
     const pane = fake.panes.find((p) => p.pane_id === sid)!;
     pane.status = "idle";
-    const orig = fake["handle"].bind(fake);
     fake["handle"] = (m, p, q, b) =>
       m === "POST" && p === "/api/herdr/sleep"
         ? { status: 200, data: { error: { code: "busy", message: "child still running" } } }
@@ -676,5 +708,152 @@ describe("AlmaHerdrTool", () => {
     const list = await tool.sessions(place.id);
     assert.equal(list.length, 1);
     assert.equal(list[0]!.id, "hc:t-path");
+  });
+
+  it("archive() 必须在删除工作树目录前归档 pane，且半失败重试（已无代理 pane）时仍清理残留空白 shell tab", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-14", from: "main", title: "#14" });
+    await tool.start(place.id, { id: "foreman:r:arch-order", agent: { model: "claude/haiku", account: "claude" }, title: "开发", text: "hi" });
+    let dirExistedDuringArchive = false;
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) => {
+      if (m === "POST" && p === "/api/herdr/archive") {
+        dirExistedDuringArchive = existsSync(place.dir);
+      }
+      return orig(m, p, q, b);
+    };
+    await tool.archive(place.id);
+    assert.equal(dirExistedDuringArchive, true, "归档 pane 时工作树目录必须仍存在");
+
+    // 模拟上次归档已清完所有代理 pane，仅残留一个空白 shell tab 的半失败重试场景
+    const place2 = await tool.open({ key: "k2", repoDir: repo, branch: "auto/issue-15", from: "main", title: "#15" });
+    fake.panes.push({
+      pane_id: "hc:t-orphan-shell",
+      tab_id: "hc:tb-orphan-shell",
+      tab: "Tab 1",
+      agent: null as unknown as string,
+      status: "unknown",
+      title: "shell",
+      cwd: place2.dir,
+      session_id: "",
+      model: "",
+      permissionMode: "",
+      items: [],
+    });
+    await tool.archive(place2.id);
+    assert.ok(fake.closedPanes.includes("hc:t-orphan-shell"), "即使没有代理 pane，也应清理同工作区残留的空白 shell tab");
+    assert.equal(fake.panes.length, 0);
+  });
+
+  it("confirmDispatched 在首条消息不在尾页时能翻全页确认，且 pane 关闭或断连时快速失败", async () => {
+    fake.pageSize = 2;
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-16", from: "main", title: "#16" });
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) => {
+      const res = orig(m, p, q, b);
+      // 模拟刚发完任务立刻涌入大量工具调用，使 user 消息被挤出尾页（start > 0）
+      if (m === "POST" && p === "/api/herdr/task") {
+        const pane = fake.panes.at(-1)!;
+        pane.items.push(
+          { id: "t1", kind: "tool", time: "2026-12-30T00:00:01Z" },
+          { id: "t2", kind: "tool", time: "2026-12-30T00:00:02Z" },
+          { id: "t3", kind: "tool", time: "2026-12-30T00:00:03Z" },
+        );
+      }
+      return res;
+    };
+    const sid = await tool.start(place.id, { id: "foreman:r:deep-tail", agent: { model: "claude/haiku", account: "claude" }, title: "开发", text: "干活" });
+    assert.ok(sid);
+
+    // 模拟发消息后 pane 立即断连，必须快速失败而非空等整个 confirmMs（5 秒）
+    const slowTool = new AlmaHerdrTool({ url, worktrees: join(root, "worktrees"), confirmMs: 5_000 });
+    const pane = fake.panes.find((p) => p.pane_id === sid)!;
+    pane.status = "idle";
+    fake["handle"] = (m, p, q, b) => {
+      if (m === "POST" && p === "/api/herdr/task") {
+        pane.status = "disconnected";
+        return { status: 200, data: { result: { pane_id: pane.pane_id, tab_id: pane.tab_id, workspace_id: "hc:sp1", agent: pane.agent } } };
+      }
+      return orig(m, p, q, b);
+    };
+    const t0 = Date.now();
+    await assert.rejects(() => slowTool.send(sid, "foreman:r:disc", "再发"), /已断开：disconnected/);
+    assert.ok(Date.now() - t0 < 1_000, "pane 断连后应快速失败");
+  });
+
+  it("重启后的新实例在多页会话上调用 sessions() 仍能锚定真实最早 createdAt，且 readPaged 不因空元数据页提前截断", async () => {
+    fake.pageSize = 2;
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-17", from: "main", title: "#17" });
+    const t0 = Date.parse("2026-12-30T01:00:00Z");
+    const t1 = Date.parse("2026-12-30T02:00:00Z");
+    fake.panes.push({
+      pane_id: "hc:t-restart",
+      tab_id: "hc:tb-restart",
+      tab: "开发",
+      agent: "claude",
+      status: "working",
+      title: "多页",
+      cwd: place.dir,
+      session_id: "sess-restart",
+      model: "haiku",
+      permissionMode: "bypassPermissions",
+      items: [
+        { id: "u1", kind: "user", time: new Date(t0).toISOString(), text: tagMessage("foreman:r:re", "最早") },
+        { id: "t1", kind: "tool", time: new Date(t0 + 1000).toISOString() },
+        { id: "t2", kind: "tool", time: new Date(t0 + 2000).toISOString() },
+        { id: "a1", kind: "assistant", time: new Date(t1).toISOString(), text: "最新" },
+      ],
+    });
+    const [s] = await tool.sessions(place.id);
+    assert.equal(s!.createdAt, t0);
+    assert.equal(s!.updatedAt, t1);
+
+    // 模拟中间某一段字节切片全部被过滤（items 为空）但 start 仍在递减：不能提前截断更早的页
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) => {
+      if (m === "GET" && p === "/api/herdr/chat" && q.get("pane") === "hc:t-restart") {
+        const before = q.has("before") ? Number(q.get("before")) : 300;
+        if (before === 300) return { status: 200, data: { session_id: "sess-restart", page: { items: [{ id: "a1", kind: "assistant", time: new Date(t1).toISOString(), text: "最新" }], start: 200, end: 300 } } };
+        if (before === 200) return { status: 200, data: { session_id: "sess-restart", page: { items: [], start: 100, end: 200 } } };
+        return { status: 200, data: { session_id: "sess-restart", page: { items: [{ id: "u1", kind: "user", time: new Date(t0).toISOString(), text: tagMessage("foreman:r:re", "最早") }], start: 0, end: 100 } } };
+      }
+      return orig(m, p, q, b);
+    };
+    const entries = await tool.entries("hc:t-restart");
+    assert.equal(entries.length, 2);
+    assert.equal((entries[0] as { id?: string }).id, "foreman:r:re");
+  });
+
+  it("send() 在活动会话缺少 transcript 时严格报错而非静默按空记录重发，handleTrustPrompt 异常时也清理孤儿 pane", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-18", from: "main", title: "#18" });
+    fake.panes.push({
+      pane_id: "hc:t-notx",
+      tab_id: "hc:tb-notx",
+      tab: "开发",
+      agent: "claude",
+      status: "idle",
+      title: "无记录",
+      cwd: place.dir,
+      session_id: "sess-notx",
+      model: "haiku",
+      permissionMode: "bypassPermissions",
+      items: [],
+      noTranscript: true,
+    });
+    await assert.rejects(() => tool.send("hc:t-notx", "foreman:r:notx", "续发"), /读不到会话.*暂不重发/);
+
+    // 信任弹窗回答成功但续发 /api/herdr/task 抛 HTTP 500 -> 必须关闭新建的孤儿 pane
+    fake.requireTrust = true;
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) => {
+      if (m === "POST" && p === "/api/herdr/task" && b["pane"]) {
+        return { status: 500, data: { error: "follow-up boom" } };
+      }
+      return orig(m, p, q, b);
+    };
+    await assert.rejects(
+      () => tool.start(place.id, { id: "foreman:r:trust-boom", agent: { model: "claude/haiku", account: "claude" }, title: "开发", text: "干活" }),
+      /500/,
+    );
+    assert.equal(fake.panes.filter((p) => p.pane_id !== "hc:t-notx").length, 0, "信任弹窗后续发失败时应关闭新建的孤儿 pane");
   });
 });

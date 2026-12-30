@@ -275,3 +275,11 @@ describe("Alma 适配器", () => {
     await assert.rejects(tool.stop(id), /坏了/);
   });
 });
+
+describe("alma-worktrees", () => {
+  it("sameWorktreePath 统一 macOS /private 前缀与 Windows 路径格式", () => {
+    assert.equal(sameWorktreePath("/private/tmp/a/", "/tmp/a"), true);
+    assert.equal(sameWorktreePath("/private/var/folders/x", "/var/folders/x/"), true);
+    assert.equal(sameWorktreePath("C:\\Work\\Repo\\", "c:/Work/Repo"), true);
+  });
+});

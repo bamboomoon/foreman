@@ -8,23 +8,26 @@ import { z } from "zod";
 import { Git } from "../git.ts";
 import type { Place, PlaceRequest } from "./tool.ts";
 
+export function normalizePath(p: string | null | undefined): string | undefined {
+  if (!p) return undefined;
+  let resolved = p;
+  if (process.platform === "win32" || !/^[A-Za-z]:[\\/]/.test(p)) {
+    try {
+      resolved = realpathSync(p);
+    } catch {
+      resolved = resolve(p);
+    }
+  }
+  let out = resolved.replaceAll("\\", "/").replace(/\/+$/, "") || "/";
+  out = out.replace(/^\/private(?=\/var\/|\/tmp\/)/, "");
+  if (process.platform === "win32" || /^[A-Za-z]:\//.test(out)) {
+    out = out.replace(/^[A-Za-z]:/, (d) => d.toLowerCase());
+  }
+  return out;
+}
+
 export function sameWorktreePath(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    let resolved = p;
-    if (process.platform === "win32" || !/^[A-Za-z]:[\\/]/.test(p)) {
-      try {
-        resolved = realpathSync(p);
-      } catch {
-        resolved = resolve(p);
-      }
-    }
-    let out = resolved.replaceAll("\\", "/").replace(/\/+$/, "") || "/";
-    if (process.platform === "win32" || /^[A-Za-z]:\//.test(out)) {
-      out = out.replace(/^[A-Za-z]:/, (d) => d.toLowerCase());
-    }
-    return out;
-  };
-  return norm(a) === norm(b);
+  return normalizePath(a) === normalizePath(b);
 }
 
 export const REQUEST_TIMEOUT = 60_000;
