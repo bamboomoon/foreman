@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { readTranscript } from "../server/sessions/transcript.ts";
 import { AlmaHerdrTool, extractMessageId, tagMessage, toHerdrEntries } from "../server/tools/alma-herdr.ts";
 
 interface FakePane {
@@ -19,8 +20,11 @@ interface FakePane {
   session_id: string;
   model: string;
   permissionMode: string;
-  items: { id: string; kind: string; time: string; text?: string }[];
+  sleeping?: boolean;
+  args?: string[];
+  items: { id: string; kind: string; time?: string; text?: string }[];
   usage_limit?: { reset_text?: string };
+  noTranscript?: boolean;
 }
 
 class FakeAlmaHerdr {
@@ -30,8 +34,12 @@ class FakeAlmaHerdr {
   installed = ["claude", "codex", "agy", "pi"];
   requireTrust = false;
   ignoreStop = false;
+  pageSize = 400;
   trustAnswered = new Set<string>();
   rpcCalls: { method: string; params: Record<string, unknown> }[] = [];
+  sleepCalls: { pane: string; force?: boolean }[] = [];
+  closedPanes: string[] = [];
+  taskRequests: Record<string, unknown>[] = [];
   private n = 0;
   private readonly server: Server;
 
@@ -90,9 +98,9 @@ class FakeAlmaHerdr {
     if (path === "/api/herdr/agents") return ok({ installed: this.installed });
     if (path === "/api/herdr/models") {
       const agent = query.get("agent");
-      if (agent === "claude") return ok({ models: [{ id: "haiku", label: "Haiku" }], efforts: ["low", "high"], defaultPermissionMode: "bypass" });
-      if (agent === "codex") return ok({ models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: ["low", "medium"] }] });
-      if (agent === "agy") return ok({ models: [{ id: "gemini-helium-low", label: "Gemini Helium (Low)" }], efforts: ["low", "high"] });
+      if (agent === "claude") return ok({ models: [{ id: "haiku", label: "Haiku" }], efforts: ["low", "high"], launch: { model: ["--model", "{model}"], effort: ["--effort", "{effort}"] }, defaultPermissionMode: "bypass" });
+      if (agent === "codex") return ok({ models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: ["low", "medium"] }], launch: { model: ["-m", "{model}"], effort: ["-c", "model_reasoning_effort={effort}"] } });
+      if (agent === "agy") return ok({ models: [{ id: "gemini-helium-low", label: "Gemini Helium (Low)" }], efforts: ["low", "high"], launch: { model: ["--model", "{model}"], effort: ["--effort", "{effort}"] } });
       return ok({ models: [] });
     }
     if (path === "/api/herdr/workspaces") {
@@ -115,17 +123,20 @@ class FakeAlmaHerdr {
             status: c.status,
             title: c.title,
             cwd: c.cwd,
+            ...(c.sleeping !== undefined && { sleeping: c.sleeping }),
             ...(c.usage_limit && { usage_limit: c.usage_limit }),
           })),
         })),
       });
     }
     if (path === "/api/herdr/task" && method === "POST") {
+      this.taskRequests.push(body);
       if (body["pane"]) {
         const pane = this.panes.find((p) => p.pane_id === body["pane"]);
         if (!pane) return ok({ error: { code: "not_found", message: "missing pane" } });
         if (pane.status === "working") return ok({ error: { code: "busy", message: "busy" } });
         pane.status = "working";
+        pane.sleeping = false;
         pane.items.push({ id: `u${++this.n}`, kind: "user", time: new Date().toISOString(), text: String(body["text"] ?? "") });
         return ok({ result: { pane_id: pane.pane_id, tab_id: pane.tab_id, workspace_id: "hc:sp1", agent: pane.agent } });
       }
@@ -141,6 +152,7 @@ class FakeAlmaHerdr {
         session_id: `sess-${id}`,
         model: Array.isArray(body["args"]) ? String(body["args"][1] ?? "haiku") : "haiku",
         permissionMode: "bypassPermissions",
+        args: Array.isArray(body["args"]) ? (body["args"] as string[]) : [],
         items: [],
       };
       this.panes.push(pane);
@@ -155,6 +167,21 @@ class FakeAlmaHerdr {
       }
       pane.items.push({ id: `u${++this.n}`, kind: "user", time: new Date().toISOString(), text: String(body["text"] ?? "") });
       return ok({ result: { pane_id: pane.pane_id, tab_id: pane.tab_id, workspace_id: "hc:sp1", agent: pane.agent } });
+    }
+    if (path === "/api/herdr/sleep" && method === "POST") {
+      this.sleepCalls.push({ pane: String(body["pane"]), ...(body["force"] !== undefined && { force: Boolean(body["force"]) }) });
+      const pane = this.panes.find((p) => p.pane_id === body["pane"]);
+      if (pane && !this.ignoreStop) {
+        pane.sleeping = true;
+        pane.status = "idle";
+      }
+      return ok({ ok: true });
+    }
+    if (path === "/api/herdr/close" && method === "POST") {
+      const pid = String(body["pane"] ?? "");
+      this.closedPanes.push(pid);
+      this.panes = this.panes.filter((p) => p.pane_id !== pid);
+      return ok({ ok: true });
     }
     if (path === "/api/herdr/answer" && method === "POST") {
       const pane = this.panes.find((p) => p.pane_id === body["pane"]);
@@ -180,10 +207,13 @@ class FakeAlmaHerdr {
     }
     if (path === "/api/herdr/chat" && method === "GET") {
       const pane = this.panes.find((p) => p.pane_id === query.get("pane"));
-      if (!pane) return ok({ error: { code: "not_found", message: "no chat transcript" } });
-      const limit = Number(query.get("limit") ?? 400);
-      const slice = pane.items.slice(-limit);
-      return ok({ session_id: pane.session_id, settings: { model: pane.model, permissionMode: pane.permissionMode }, page: { items: slice, hasMore: false, start: 0, end: pane.items.length } });
+      if (!pane || pane.noTranscript) return ok({ error: { code: "not_found", message: "no chat transcript" } });
+      const limit = Math.min(Number(query.get("limit") ?? 400), this.pageSize);
+      const end = query.has("before") ? Math.min(Number(query.get("before")), pane.items.length) : pane.items.length;
+      const start = Math.max(0, end - limit);
+      const slice = pane.items.slice(start, end);
+      // 模拟真实 Herdr API：不返回 hasMore，只返回 start/end 偏移
+      return ok({ session_id: pane.session_id, settings: { model: pane.model, permissionMode: pane.permissionMode }, page: { items: slice, start, end } });
     }
     if (path === "/api/herdr/archive" && method === "GET") {
       return ok({ chats: this.archived });
@@ -199,7 +229,10 @@ class FakeAlmaHerdr {
     if (path === "/api/herdr/archive/chat" && method === "GET") {
       const entry = this.archived.find((c) => c.id === query.get("id"));
       if (!entry) return { status: 404, data: { error: { code: "not_found" } } };
-      return ok({ session_id: entry.session, page: { items: entry.items, hasMore: false, start: 0, end: entry.items.length } });
+      const limit = Math.min(Number(query.get("limit") ?? 400), this.pageSize);
+      const end = query.has("before") ? Math.min(Number(query.get("before")), entry.items.length) : entry.items.length;
+      const start = Math.max(0, end - limit);
+      return ok({ session_id: entry.session, page: { items: entry.items.slice(start, end), start, end } });
     }
     return { status: 404, data: { error: `unhandled ${method} ${path}` } };
   }
@@ -258,10 +291,11 @@ describe("AlmaHerdrTool", () => {
     assert.equal(list1[0]!.title, "开发");
     assert.equal(list1[0]!.running, true);
 
-    // 停止会话
+    // 停止会话后会强制休眠以清理残留后台子进程
     await tool.stop(sid);
     const list2 = await tool.sessions(place.id);
     assert.equal(list2[0]!.running, false);
+    assert.ok(fake.sleepCalls.some((c) => c.pane === sid && c.force === true));
 
     // 停后可以续发，且重复发送幂等
     await tool.send(sid, "foreman:r:2", "继续改");
@@ -284,22 +318,154 @@ describe("AlmaHerdrTool", () => {
     assert.equal(afterArchive.filter((e) => e.type === "message").length, 2);
   });
 
-  it("非目录信任类阻塞弹窗不会误点确认，直接报错", async () => {
+  it("非目录信任类阻塞弹窗不会误点确认，关闭孤儿 pane 并报错", async () => {
     const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-2", from: "main", title: "#2" });
     fake.requireTrust = false;
-    // 模拟登录弹窗
+    // 模拟登录弹窗（已创建阻塞 pane）
     const orig = fake["handle"].bind(fake);
-    fake["handle"] = (m, p, q, b) =>
-      p === "/api/herdr/task"
-        ? { status: 200, data: { error: { code: "agent_blocked", message: "that chat is waiting on the user; Sign in with ChatGPT" } } }
-        : orig(m, p, q, b);
+    fake["handle"] = (m, p, q, b) => {
+      if (p === "/api/herdr/task") {
+        fake.panes.push({
+          pane_id: "hc:t99",
+          tab_id: "hc:tb99",
+          tab: "Tab 99",
+          agent: "codex",
+          status: "blocked",
+          title: "login",
+          cwd: place.dir,
+          session_id: "sess-99",
+          model: "gpt-6.2-sol",
+          permissionMode: "bypass",
+          items: [],
+        });
+        return { status: 200, data: { error: { code: "agent_blocked", message: "that chat is waiting on the user; Sign in with ChatGPT" } } };
+      }
+      return orig(m, p, q, b);
+    };
     await assert.rejects(
       () => tool.start(place.id, { id: "foreman:r:login", agent: { model: "codex/gpt-6.2-sol", account: "a" }, title: "开发", text: "hi" }),
       /等待人工处理/,
     );
+    assert.deepEqual(fake.closedPanes, ["hc:t99"]);
+    assert.equal(fake.panes.length, 0);
   });
 
-  it("toHerdrEntries 正确区分程序消息编号、人工消息、回复和中断", () => {
+  it("真实 Herdr 分页不带 hasMore 字段时也能向前翻完所有页并找回首条消息编号", async () => {
+    fake.pageSize = 3;
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-4", from: "main", title: "#4" });
+    const sid = await tool.start(place.id, { id: "foreman:r:long", agent: { model: "claude/haiku", account: "claude" }, title: "开发", text: "长任务" });
+    const pane = fake.panes.find((p) => p.pane_id === sid)!;
+    for (let i = 0; i < 8; i++) {
+      pane.items.push({ id: `t${i}`, kind: "tool", time: new Date(1_700_000_000_000 + i * 1000).toISOString() });
+    }
+    pane.items.push({ id: "a-end", kind: "assistant", time: new Date(1_700_000_010_000).toISOString(), text: '完成\n{"result":"finished"}' });
+    pane.status = "done";
+
+    const entries = await tool.entries(sid);
+    assert.equal(entries[0]!.type, "message");
+    assert.equal((entries[0] as { id?: string }).id, "foreman:r:long");
+    assert.equal(entries.at(-1)!.type, "reply");
+  });
+
+  it("刚启动尚无 transcript 的活动 pane 返回空数组而不是报错，不存在的会话照常报错", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-5", from: "main", title: "#5" });
+    fake.panes.push({
+      pane_id: "hc:t-fresh",
+      tab_id: "hc:tb-fresh",
+      tab: "开发",
+      agent: "agy",
+      status: "starting",
+      title: "启动中",
+      cwd: place.dir,
+      session_id: "",
+      model: "gemini-helium-low",
+      permissionMode: "auto",
+      items: [],
+      noTranscript: true,
+    });
+    assert.deepEqual(await tool.entries("hc:t-fresh"), []);
+    await assert.rejects(() => tool.entries("hc:t-missing"), /找不到会话/);
+  });
+
+  it("usage_limited 状态能被 quota.ts 与 readTranscript 识别并解析恢复时间", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-6", from: "main", title: "#6" });
+    const sid = await tool.start(place.id, { id: "foreman:r:quota", agent: { model: "claude/haiku", account: "claude" }, title: "开发", text: "干活" });
+    const pane = fake.panes.find((p) => p.pane_id === sid)!;
+    const at = Date.parse("2026-12-30T05:00:00Z");
+    pane.items[0]!.time = new Date(at).toISOString();
+    pane.status = "usage_limited";
+    pane.usage_limit = { reset_text: "in 2h 10m" };
+
+    const [s1] = await tool.sessions(place.id);
+    assert.equal(s1!.running, false);
+    assert.match(s1!.error ?? "", /Usage limit reached/i);
+    const parsed1 = readTranscript({
+      entries: await tool.entries(sid),
+      role: "writer",
+      settled: true,
+      updatedAt: s1!.updatedAt,
+      discarded: false,
+      error: s1!.error,
+      keyOf: (id) => (id.startsWith("foreman:") ? id.slice("foreman:".length) : undefined),
+    });
+    assert.equal(parsed1.quotaUntil, at + 2 * 3_600_000 + 10 * 60_000);
+
+    // 没有 reset_text 时也识别为额度用完（默认 1 小时）
+    delete pane.usage_limit;
+    const [s2] = await tool.sessions(place.id);
+    const parsed2 = readTranscript({
+      entries: await tool.entries(sid),
+      role: "writer",
+      settled: true,
+      updatedAt: s2!.updatedAt,
+      discarded: false,
+      error: s2!.error,
+      keyOf: (id) => (id.startsWith("foreman:") ? id.slice("foreman:".length) : undefined),
+    });
+    assert.equal(parsed2.quotaUntil, at + 3_600_000);
+  });
+
+  it("按 /api/herdr/models 的 launch.model 构造启动参数（codex 使用 -m）", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-7", from: "main", title: "#7" });
+    await tool.start(place.id, { id: "foreman:r:codex", agent: { model: "codex/gpt-6.2-sol", account: "codex", thinking: "low" }, title: "开发", text: "hi" });
+    assert.deepEqual(fake.taskRequests.at(-1)?.["args"], ["-m", "gpt-6.2-sol"]);
+  });
+
+  it("sessions() 保持 createdAt 单调不漂移，且无时间戳的卡死会话 updatedAt 不随轮询刷新", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-8", from: "main", title: "#8" });
+    const t0 = Date.parse("2026-12-30T01:00:00Z");
+    const t1 = Date.parse("2026-12-30T01:05:00Z");
+    fake.panes.push({
+      pane_id: "hc:t-time",
+      tab_id: "hc:tb-time",
+      tab: "开发",
+      agent: "agy",
+      status: "working",
+      title: "开发中",
+      cwd: place.dir,
+      session_id: "sess-time",
+      model: "gemini-helium-low",
+      permissionMode: "auto",
+      items: [{ id: "u1", kind: "user", time: new Date(t0).toISOString(), text: tagMessage("foreman:r:t", "hi") }],
+    });
+    const [first] = await tool.sessions(place.id);
+    assert.equal(first!.createdAt, t0);
+
+    // 追加更新的条目后，peekChat 只看最后 1 条，但 createdAt 必须仍为 t0
+    fake.panes[0]!.items.push({ id: "a1", kind: "assistant", time: new Date(t1).toISOString(), text: "working..." });
+    const [second] = await tool.sessions(place.id);
+    assert.equal(second!.createdAt, t0);
+    assert.equal(second!.updatedAt, t1);
+
+    // 无时间戳条目反复轮询时，updatedAt 保持冻结以触发卡死超时
+    fake.panes[0]!.items.push({ id: "u-notime", kind: "tool" });
+    const [stuck1] = await tool.sessions(place.id);
+    await new Promise((r) => setTimeout(r, 20));
+    const [stuck2] = await tool.sessions(place.id);
+    assert.equal(stuck2!.updatedAt, stuck1!.updatedAt);
+  });
+
+  it("toHerdrEntries 正确区分程序消息编号、人工消息、回复、中断，并忽略尾随 thinking 与空回复", () => {
     const tagged = tagMessage("foreman:repo:issue:1/1/dev/0/0", "正文");
     assert.ok(tagged.startsWith("正文"));
     assert.ok(tagged.endsWith("<!-- foreman:id=foreman:repo:issue:1/1/dev/0/0 -->"));
@@ -315,18 +481,39 @@ describe("AlmaHerdrTool", () => {
       extractMessageId(`前缀 <pasted_content id="1942">\n${tagged}\n</pasted_content id="1942">`),
       "foreman:repo:issue:1/1/dev/0/0",
     );
+    assert.equal(
+      extractMessageId(`<command-message>poteto-mode</command-message>\n<command-name>/poteto-mode</command-name>\n<command-args>${pastedWrapped}</command-args>`),
+      "foreman:repo:issue:1/1/dev/0/0",
+    );
     const entries = toHerdrEntries([
       { id: "u1", kind: "user", time: "2026-12-28T00:00:00Z", text: pastedWrapped },
+      { id: "th1", kind: "thinking", time: "2026-12-28T00:00:02Z", text: "思考中" },
       { id: "a1", kind: "assistant", time: "2026-12-28T00:00:05Z", text: '完成 {"result":"finished"}' },
+      { id: "a-empty", kind: "assistant", time: "2026-12-28T00:00:06Z", text: "   " },
+      { id: "n-ok", kind: "notice", time: "2026-12-28T00:00:07Z", text: "Session slept" },
       { id: "u2", kind: "user", time: "2026-12-28T00:01:00Z", text: "人手动发的话" },
       { id: "n1", kind: "notice", time: "2026-12-28T00:01:05Z", text: "Interrupted" },
     ]);
+    assert.equal(entries.length, 4);
     assert.equal(entries[0]!.type, "message");
     assert.equal((entries[0] as { id?: string }).id, "foreman:repo:issue:1/1/dev/0/0");
     assert.equal(entries[1]!.type, "reply");
     assert.equal(entries[2]!.type, "message");
     assert.equal((entries[2] as { id?: string }).id, "u2");
     assert.equal(entries[3]!.type, "error");
+  });
+
+  it("归档 pane 返回 200 error（如目录已删导致 spawn_failed）时降级调用 close 避免残留 pane", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-9", from: "main", title: "#9" });
+    const sid = await tool.start(place.id, { id: "foreman:r:arch-err", agent: { model: "claude/haiku", account: "claude" }, title: "分诊", text: "hi" });
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) =>
+      m === "POST" && p === "/api/herdr/archive"
+        ? { status: 200, data: { error: { code: "spawn_failed", message: "No such file or directory" } } }
+        : orig(m, p, q, b);
+    await tool.archive(place.id);
+    assert.deepEqual(fake.closedPanes, [sid]);
+    assert.equal(fake.panes.length, 0);
   });
 
   it("真实路径标准化不受 /private 前缀影响", async () => {
