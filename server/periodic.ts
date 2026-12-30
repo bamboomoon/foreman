@@ -129,6 +129,8 @@ export class Periodic {
   private readonly settled = new Map<string, Time>();
   private readonly seen = new Map<string, SeenJob>();
   private readonly errors = new Map<string, { message: string; at: Time }>();
+  /** 正在由 runNow 启动的任务，防止并发 round() 误判为“建完工作区就崩溃”而重复启动第二个会话 */
+  private readonly launching = new Set<string>();
 
   constructor(options: { log(message: string): void; wait(): Promise<void>; now(): Time }) {
     this.o = options;
@@ -143,6 +145,11 @@ export class Periodic {
     const runs = await sessions.runs();
     const open: LocalRun[] = [];
     for (const run of runs) {
+      if (this.launching.has(`${project.repo}/${run.mark.job}`)) {
+        open.push(run);
+        phases.set(run.mark.job, "正在启动会话");
+        continue;
+      }
       const outcome = await this.guard(project, { id: run.mark.job, name: run.mark.name }, errored, () => this.follow(project, ctx, run));
       if (!outcome?.done) {
         open.push(run);
@@ -152,7 +159,9 @@ export class Periodic {
     let failedRuns = (await sessions.failedRuns?.()) ?? {};
     for (const job of jobs) {
       const own = open.filter((r) => r.mark.job === job.id);
-      const started = await this.guard(project, job, errored, () => this.begin(project, ctx, job, own));
+      const started = this.launching.has(keyOf(project, job))
+        ? false
+        : await this.guard(project, job, errored, () => this.begin(project, ctx, job, own));
       let active = own[0];
       if (started) {
         active = (await sessions.runs()).find((r) => r.mark.job === job.id);
@@ -170,18 +179,23 @@ export class Periodic {
     if (!job) throw new Error("没有这个任务，可能刚被删掉");
     if (project.dryRun) throw new Error(`${project.repo} 是只读试跑，不能操作`);
     if (job.issue === undefined) throw new Error("还没有记录 Issue，到设置页保存一次");
+    const key = keyOf(project, job);
+    if (this.launching.has(key)) throw new Error("正在启动中，请稍候");
     if ((await project.sessions.runs()).some((r) => r.mark.job === id)) throw new Error("上一次还没跑完");
     const slot = this.o.now();
+    this.launching.add(key);
     try {
       await project.forge.claimRun(job.issue, ctx.machine, slot, claimText(ctx, slot));
       await this.launch(project, ctx, job, slot, parseRecord(await project.forge.issueBody(job.issue)), true);
       const [run] = (await project.sessions.runs()).filter((r) => r.mark.job === id);
       const failedRuns = (await project.sessions.failedRuns?.()) ?? {};
       await this.look(project, job, run, failedRuns[job.id]);
-      this.errors.delete(keyOf(project, job));
+      this.errors.delete(key);
     } catch (error) {
-      this.errors.set(keyOf(project, job), { message: error instanceof Error ? error.message : String(error), at: this.o.now() });
+      this.errors.set(key, { message: error instanceof Error ? error.message : String(error), at: this.o.now() });
       throw error;
+    } finally {
+      this.launching.delete(key);
     }
   }
 

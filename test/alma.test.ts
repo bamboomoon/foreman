@@ -7,6 +7,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { sameWorktreePath } from "../server/tools/alma-worktrees.ts";
 import { AlmaTool, toEntries } from "../server/tools/alma.ts";
 
 const AT = "2026-12-25T00:00:00.000Z";
@@ -129,12 +130,19 @@ class FakeAlma {
 }
 
 describe("Alma 会话记录", () => {
-  it("一轮回复拆开，正常结束的最后一条是回复", () => {
-    assert.deepEqual(toEntries([row("user", [text("做")], { optimisticId: "k" }), row("assistant", [{ type: "step-start" }, { type: "tool-Bash" }, text("好"), text(" ")], DONE)]), [
-      { at: T0, type: "message", id: "k" },
-      { at: T0, type: "other" },
-      { at: T0 + 5000, type: "reply", text: "好" },
-    ]);
+  it("一轮回复拆开，正常结束的最后一条是回复，忽略尾随 reasoning", () => {
+    assert.deepEqual(
+      toEntries([row("user", [text("做")], { optimisticId: "k" }), row("assistant", [{ type: "step-start" }, { type: "reasoning" }, { type: "tool-Bash" }, text("好"), text(" "), { type: "reasoning" }], DONE)]),
+      [
+        { at: T0, type: "message", id: "k" },
+        { at: T0, type: "other" },
+        { at: T0 + 5000, type: "reply", text: "好" },
+      ],
+    );
+  });
+  it("工作树路径比对兼容 Windows 斜杠方向与盘符大小写", () => {
+    assert.equal(sameWorktreePath("C:\\Work\\Trees\\auto-issue-1\\", "c:/Work/Trees/auto-issue-1"), true);
+    assert.equal(sameWorktreePath("C:\\Work\\Trees\\a", "c:/Work/Trees/b"), false);
   });
   it("被停掉或断掉的以错误收尾，并带上最后那段话", () => {
     for (const metadata of [{ stopped: true }, {}, { turnEndReason: "length" }]) {

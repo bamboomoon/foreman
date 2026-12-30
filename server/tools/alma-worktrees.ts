@@ -3,10 +3,29 @@
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { z } from "zod";
 import { Git } from "../git.ts";
 import type { Place, PlaceRequest } from "./tool.ts";
+
+export function sameWorktreePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    let resolved = p;
+    if (process.platform === "win32" || !/^[A-Za-z]:[\\/]/.test(p)) {
+      try {
+        resolved = realpathSync(p);
+      } catch {
+        resolved = resolve(p);
+      }
+    }
+    let out = resolved.replaceAll("\\", "/").replace(/\/+$/, "") || "/";
+    if (process.platform === "win32" || /^[A-Za-z]:\//.test(out)) {
+      out = out.replace(/^[A-Za-z]:/, (d) => d.toLowerCase());
+    }
+    return out;
+  };
+  return norm(a) === norm(b);
+}
 
 export const REQUEST_TIMEOUT = 60_000;
 
@@ -61,12 +80,12 @@ export class AlmaClient {
     const root = join(this.worktrees, `${basename(repo)}-${createHash("sha256").update(repo).digest("hex").slice(0, 6)}`);
     mkdirSync(root, { recursive: true });
     const path = join(realpathSync(root), branch.replace(/[^\w.-]+/g, "-"));
-    const known = (await this.workspaces()).find((w) => w.path === path && w.parentWorkspaceId === project.id);
+    const known = (await this.workspaces()).find((w) => sameWorktreePath(w.path, path) && w.parentWorkspaceId === project.id);
     if (known) return { id: known.id, dir: known.path };
 
     const trees = z.object({ worktrees: z.array(z.object({ path: z.string() })) }).parse(await this.request("GET", `/api/workspaces/${project.id}/git/worktrees`));
-    // 目录建好了却没登记上：上次建到一半
-    const built = trees.worktrees.some((t) => t.path === path);
+    // 目录建好了却没登记上：上次建到一半（Windows 下 git worktree list 返回正斜杠，需规范化比对）
+    const built = trees.worktrees.some((t) => sameWorktreePath(t.path, path));
     // 不能告诉 Alma 从哪个提交开始，它总是用主目录当前的提交，所以先建好分支
     if (!built) await new Git(repo).ensureBranch(branch, from);
     // runSetup 会等依赖装完才答复，可能要很多分钟，留给会话自己装
@@ -90,14 +109,7 @@ export class AlmaClient {
   }
 
   private async project(repo: string): Promise<AlmaWorkspace> {
-    const same = (path: string) => {
-      try {
-        return realpathSync(path) === repo;
-      } catch {
-        return false;
-      }
-    };
-    const existing = (await this.workspaces()).find((w) => !w.isWorktree && same(w.path));
+    const existing = (await this.workspaces()).find((w) => !w.isWorktree && sameWorktreePath(w.path, repo));
     return existing ?? workspaceSchema.parse(await this.request("POST", "/api/workspaces", { path: repo, name: basename(repo) }));
   }
 }

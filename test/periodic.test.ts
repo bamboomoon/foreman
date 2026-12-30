@@ -397,6 +397,46 @@ test("不接新单（drain）模式下到点不启动新的定时任务", async 
   assert.deepEqual([claimed, started], [0, 0]);
 });
 
+test("runNow 启动过程中并发触发 round() 不会重复启动第二个会话", async () => {
+  const now = START + 3 * HOUR;
+  let body = renderRecord(job(), { runs: [] });
+  let startCalls = 0;
+  let releaseStart!: () => void;
+  const startGate = new Promise<void>((resolve) => (releaseStart = resolve));
+  let activeRun: LocalRun | undefined;
+  const forge = {
+    issueBody: async () => body,
+    setIssueBody: async (_n: number, b: string) => { body = b; },
+    label: async () => {},
+    runClaims: async () => [],
+    claimRun: async () => {},
+    dropRunClaims: async () => {},
+  } as unknown as Forge;
+  const sessions = {
+    trunkHead: async () => "head",
+    runs: async () => (activeRun ? [activeRun] : []),
+    startRun: async (mark: LocalRun["mark"]) => {
+      startCalls++;
+      // 模拟 open() 已落盘工作区（session 尚未建好）期间并发进入 round()
+      activeRun = { mark, workspaceId: "w1", clean: true };
+      await startGate;
+      activeRun = { mark, workspaceId: "w1", clean: true, session: { id: "s1", role: "writer", state: "running", startedAt: now, lastActivityAt: now, turns: [{ key: `job:${mark.job}/${mark.slot}` }] } };
+    },
+    settleRun: async () => {},
+  } as unknown as Sessions;
+  const project: PeriodicProject = { repo: "o/r", trunk: "main", dryRun: false, jobs: [job({ enabled: false })], joinJobs: true, forge, sessions };
+  const periodic = new Periodic({ log: () => {}, now: () => now, wait: async () => {} });
+
+  const running = periodic.runNow(project, { machine: { id: "m", name: "甲" }, pause: "off" }, "qa");
+  await new Promise((r) => setTimeout(r, 10));
+  // 并发 round() 与二次 runNow() 都不能重复启动
+  await periodic.round(project, { machine: { id: "m", name: "甲" }, pause: "off" });
+  await assert.rejects(() => periodic.runNow(project, { machine: { id: "m", name: "甲" }, pause: "off" }, "qa"), /正在启动中/);
+  releaseStart();
+  await running;
+  assert.equal(startCalls, 1);
+});
+
 test("多台机器随机抢：每次只跑一遍，都有结果", async () => {
   for (let seed = 0; seed < Number(process.env["SEEDS"] ?? 60); seed++) await simulate(seed).catch((e: Error) => { throw new Error(`seed ${seed}：${e.message}`, { cause: e }); });
 });

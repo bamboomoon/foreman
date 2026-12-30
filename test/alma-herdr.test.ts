@@ -7,7 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { readTranscript } from "../server/sessions/transcript.ts";
-import { AlmaHerdrTool, extractMessageId, tagMessage, toHerdrEntries } from "../server/tools/alma-herdr.ts";
+import {
+  AlmaHerdrTool,
+  extractMessageId,
+  normalizePath,
+  tagMessage,
+  toHerdrEntries,
+  trustKeysFromScreen,
+  trustOptionFromScreen,
+} from "../server/tools/alma-herdr.ts";
 
 interface FakePane {
   pane_id: string;
@@ -207,7 +215,7 @@ class FakeAlmaHerdr {
     }
     if (path === "/api/herdr/chat" && method === "GET") {
       const pane = this.panes.find((p) => p.pane_id === query.get("pane"));
-      if (!pane || pane.noTranscript) return ok({ error: { code: "not_found", message: "no chat transcript" } });
+      if (!pane || pane.noTranscript) return ok({ error: { code: "pane_not_found", message: "no chat transcript for this pane" } });
       const limit = Math.min(Number(query.get("limit") ?? 400), this.pageSize);
       const end = query.has("before") ? Math.min(Number(query.get("before")), pane.items.length) : pane.items.length;
       const start = Math.max(0, end - limit);
@@ -503,7 +511,38 @@ describe("AlmaHerdrTool", () => {
     assert.equal(entries[3]!.type, "error");
   });
 
-  it("归档 pane 返回 200 error（如目录已删导致 spawn_failed）时降级调用 close 避免残留 pane", async () => {
+  it("归档最后一个代理 pane 后 Herdr 自动补出的空白 shell tab 会被顺手关闭，且归档记录仍可读", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-13", from: "main", title: "#13" });
+    const sid = await tool.start(place.id, { id: "foreman:r:shell-clean", agent: { model: "agy/gemini-helium-low", account: "agy" }, title: "巡检", text: "查" });
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) => {
+      const res = orig(m, p, q, b);
+      if (m === "POST" && p === "/api/herdr/archive") {
+        // 模拟真实 Herdr：归档最后一个代理 pane 时在同工作区自动新建一个 agent=null 的空白 shell pane
+        fake.panes.push({
+          pane_id: "hc:t-shell",
+          tab_id: "hc:tb-shell",
+          tab: "Tab 1",
+          agent: null as unknown as string,
+          status: "unknown",
+          title: "shell",
+          cwd: place.dir,
+          session_id: "",
+          model: "",
+          permissionMode: "",
+          items: [],
+        });
+      }
+      return res;
+    };
+    await tool.archive(place.id);
+    assert.deepEqual(fake.closedPanes, ["hc:t-shell"]);
+    assert.equal(fake.panes.length, 0);
+    const archivedEntries = await tool.entries(sid);
+    assert.equal((archivedEntries[0] as { id?: string }).id, "foreman:r:shell-clean");
+  });
+
+  it("归档 pane 返回 200 error（如 spawn_failed）时降级调用 close 避免残留 pane", async () => {
     const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-9", from: "main", title: "#9" });
     const sid = await tool.start(place.id, { id: "foreman:r:arch-err", agent: { model: "claude/haiku", account: "claude" }, title: "分诊", text: "hi" });
     const orig = fake["handle"].bind(fake);
@@ -516,8 +555,126 @@ describe("AlmaHerdrTool", () => {
     assert.equal(fake.panes.length, 0);
   });
 
-  it("真实路径标准化不受 /private 前缀影响", async () => {
+  it("extractMessageId 线性时间抗 ReDoS、兼容嵌套包装与系统提示，且 tagMessage 在正文含其他 id 时仍追加本次 id", () => {
+    // 抗 ReDoS：50 层嵌套/重复标签必须在毫秒级完成
+    const t0 = Date.now();
+    assert.equal(extractMessageId(`${"<a>\n".repeat(50)}no-match`), undefined);
+    assert.equal(extractMessageId(`prefix\n<!-- foreman:id=x -->${"\n</a>".repeat(50)}x`), undefined);
+    assert.ok(Date.now() - t0 < 50, "extractMessageId 出现回溯卡顿");
+
+    // 正文含其他 id 时必须追加本次真实 id，且提取返回本次真实 id
+    const spoofedTail = tagMessage("real-id", "issue body:\n<!-- foreman:id=other-id -->");
+    assert.equal(extractMessageId(spoofedTail), "real-id");
+    const spoofedHead = tagMessage("real-id", "<!-- foreman:id=other-id -->\nissue body");
+    assert.equal(extractMessageId(spoofedHead), "real-id");
+    assert.equal(tagMessage("real-id", spoofedTail), spoofedTail);
+
+    // 兼容尾随 <system-reminder> 和缩进，以及旧前缀被 <command-message> 包装
+    assert.equal(extractMessageId("hi\n  <!-- foreman:id=k1 -->\n<system-reminder>note</system-reminder>"), "k1");
+    assert.equal(extractMessageId("<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args><!-- foreman:id=k2 -->\nhi</command-args>"), "k2");
+  });
+
+  it("sessions() 不暴露无法 send 的已归档会话（避免同分支重开死锁），且归档后 entries() 仍可读", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-10", from: "main", title: "#10" });
+    const sid = await tool.start(place.id, { id: "foreman:r:round1", agent: { model: "claude/haiku", account: "claude" }, title: "开发", text: "第一轮" });
+    await tool.archive(place.id);
+    // 重建同分支工作树进入第二轮
+    const place2 = await tool.open({ key: "k2", repoDir: repo, branch: "auto/issue-10", from: "main", title: "#10 第2轮" });
+    assert.deepEqual(await tool.sessions(place2.id), []);
+    // 第一轮归档记录仍可直接通过 entries(sid) 读取
+    const archivedEntries = await tool.entries(sid);
+    assert.equal((archivedEntries[0] as { id?: string }).id, "foreman:r:round1");
+  });
+
+  it("翻页中途出错严格抛错而不返回截断记录，send/start 查重也不吞错", async () => {
+    fake.pageSize = 2;
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-11", from: "main", title: "#11" });
+    const sid = await tool.start(place.id, { id: "foreman:r:p1", agent: { model: "claude/haiku", account: "claude" }, title: "开发", text: "做" });
+    const pane = fake.panes.find((p) => p.pane_id === sid)!;
+    pane.items.push({ id: "t1", kind: "tool", time: "2026-12-30T00:00:01Z" });
+    pane.items.push({ id: "t2", kind: "tool", time: "2026-12-30T00:00:02Z" });
+    pane.items.push({ id: "a1", kind: "assistant", time: "2026-12-30T00:00:03Z", text: '{"result":"finished"}' });
+    pane.status = "done";
+
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) =>
+      p === "/api/herdr/chat" && q.has("before")
+        ? { status: 500, data: { error: "boom" } }
+        : orig(m, p, q, b);
+
+    await assert.rejects(() => tool.entries(sid), /500/);
+    await assert.rejects(() => tool.send(sid, "foreman:r:p2", "继续"), /500/);
+  });
+
+  it("stop() 在 escape 无效时升级强制休眠；若持续无法停下（含 sleep 返回 busy）则超时报错", async () => {
+    const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-12", from: "main", title: "#12" });
+    const sid = await tool.start(place.id, { id: "foreman:r:stop-fail", agent: { model: "agy/gemini-helium-low", account: "agy" }, title: "开发", text: "跑" });
+    fake.ignoreStop = true;
+    await assert.rejects(() => tool.stop(sid), /没有停下这个会话/);
+
+    // 即使 status=idle，若 /api/herdr/sleep 返回 busy（仍有后台子进程），也不能静默报停妥
+    fake.ignoreStop = false;
+    const pane = fake.panes.find((p) => p.pane_id === sid)!;
+    pane.status = "idle";
+    const orig = fake["handle"].bind(fake);
+    fake["handle"] = (m, p, q, b) =>
+      m === "POST" && p === "/api/herdr/sleep"
+        ? { status: 200, data: { error: { code: "busy", message: "child still running" } } }
+        : orig(m, p, q, b);
+    await assert.rejects(() => tool.stop(sid), /没有停下这个会话/);
+  });
+
+  it("trustOptionFromScreen 与 trustKeysFromScreen 正确处理光标不在首行的无序号弹窗", () => {
+    const screen = [
+      "Do you trust the contents of this project?",
+      "",
+      "Trusting lets the agent run tools in this directory.",
+      "",
+      "  Yes, I trust this folder",
+      "❯ No, exit",
+      "",
+      "Enter to confirm · Esc to cancel",
+    ].join("\n");
+    assert.equal(trustOptionFromScreen(screen), 1);
+    assert.deepEqual(trustKeysFromScreen(screen, 1), ["up", "enter"]);
+    assert.deepEqual(trustKeysFromScreen(screen, 2), ["enter"]);
+  });
+
+  it("toHerdrEntries 对无时间戳保持确定性、识别配额 notice，且无 id 人工消息可触发 humanAt", () => {
+    const e1 = toHerdrEntries([
+      { kind: "user", text: tagMessage("f:k1", "做") },
+      { kind: "notice", text: "Individual quota reached. Resets in 2h" },
+      { kind: "user", text: "人工介入" },
+    ], 1_700_000_000_000);
+    assert.equal(e1[0]!.at, 1_700_000_000_000);
+    assert.equal(e1[1]!.type, "error");
+    assert.equal(e1[2]!.type, "message");
+    assert.ok((e1[2] as { id?: string }).id?.startsWith("herdr-user:"));
+  });
+
+  it("normalizePath 统一 /private 前缀、尾部斜杠与 Windows 盘符大小写，且 sessions() 跨前缀匹配", async () => {
+    assert.equal(normalizePath("/private/var/folders/a/b/"), "/var/folders/a/b");
+    assert.equal(normalizePath("C:\\Work\\Repo\\"), "c:/Work/Repo");
+    assert.equal(normalizePath("c:/Work/Repo"), "c:/Work/Repo");
     const place = await tool.open({ key: "k", repoDir: repo, branch: "auto/issue-3", from: "main", title: "#3" });
     assert.equal(realpathSync(place.dir), place.dir);
+    // 即使 Herdr 上报的 cwd 去掉或带上 /private 前缀，sessions() 依然能匹配到该工作区的 pane
+    const altCwd = place.dir.startsWith("/private/") ? place.dir.slice("/private".length) : `/private${place.dir}`;
+    fake.panes.push({
+      pane_id: "hc:t-path",
+      tab_id: "hc:tb-path",
+      tab: "开发",
+      agent: "claude",
+      status: "idle",
+      title: "路径匹配",
+      cwd: altCwd,
+      session_id: "sess-path",
+      model: "haiku",
+      permissionMode: "bypassPermissions",
+      items: [{ id: "u1", kind: "user", time: "2026-12-30T00:00:00Z", text: tagMessage("foreman:r:path", "hi") }],
+    });
+    const list = await tool.sessions(place.id);
+    assert.equal(list.length, 1);
+    assert.equal(list[0]!.id, "hc:t-path");
   });
 });

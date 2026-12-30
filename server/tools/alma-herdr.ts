@@ -2,11 +2,14 @@
  * Alma 的 Herdr 编程工具适配器：通过 Alma 本机 HTTP 接口驱动 Herdr 里的外部编程代理（claude、codex、agy）。
  * 工作树复用 Alma 的 /api/workspaces 工作树接口，会话跑在 Herdr pane 中。
  */
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { z } from "zod";
 import type { Provider } from "../../shared/models.ts";
 import { split } from "../../shared/models.ts";
 import type { Agent, Time } from "../model.ts";
+import { run } from "../run.ts";
+import { quotaResetAt } from "../sessions/quota.ts";
 import type { Entry } from "../sessions/transcript.ts";
 import { AlmaClient } from "./alma-worktrees.ts";
 import type { Place, PlaceRequest, Tool, ToolSession } from "./tool.ts";
@@ -25,6 +28,8 @@ const PERMISSION_MODES = [
 
 /** 这些状态视为不再运行，其余（working / starting / waiting / blocked 等）都算运行中 */
 const SETTLED_STATUS = new Set(["idle", "done", "usage_limited", "disconnected"]);
+const NO_TRANSCRIPT_CODES = new Set(["not_found", "pane_not_found", "no_session", "no_transcript"]);
+const BYPASS_PERMISSIONS = new Set(["bypassPermissions", "bypass", "auto", "danger-full-access"]);
 
 const agentsSchema = z.object({
   installed: z.array(z.string()).default([]),
@@ -124,31 +129,76 @@ const herdrTaskResultSchema = z.object({
     })
     .optional(),
 });
+const herdrSleepResultSchema = z.object({
+  ok: z.boolean().optional(),
+  error: z.object({ code: z.string().optional(), message: z.string().optional() }).optional(),
+});
 
 type HerdrChat = z.infer<typeof herdrChatSchema>;
 type HerdrItem = z.infer<typeof herdrItemSchema>;
 
-const ID_TAG_HEAD = /^(?:\s*<[a-zA-Z][\w-]*\b[^>]*>\r?\n?)*<!-- foreman:id=([^\s>]+) -->(?:\r?\n|$)/;
-const ID_TAG_TAIL = /(?:^|\r?\n)<!-- foreman:id=([^\s>]+) -->(?:\r?\n?\s*<\/[a-zA-Z][\w-]*\b[^>]*>)*\s*$/;
 const DEFAULT_TAB = /^Tab \d+$/;
 const TRUST_PROMPT = /(trust this (?:folder|repository|project)|do you trust)/i;
-const BYPASS_PERMISSIONS = new Set(["bypassPermissions", "bypass", "auto", "danger-full-access"]);
+const OPEN_TAG = /^<[a-zA-Z][\w-]*\b[^>]*>/;
+const CLOSE_TAG = /<\/[a-zA-Z][\w-]*\b[^>]*>$/;
+const HEAD_TAG_PAIR = /^<([a-zA-Z][\w-]*)\b[^>]*>[^<]*<\/\1>/;
+const TAIL_REMINDER_BLOCK = /<(system-reminder|environment_context)\b[^>]*>[\s\S]*?<\/\1>$/i;
+const ID_COMMENT_TAIL = /(?:^|\r?\n)[ \t]*<!-- foreman:id=([^\s>]+) -->$/;
+const ID_COMMENT_HEAD = /^<!-- foreman:id=([^\s>]+) -->(?:\r?\n|$)/;
+const FAILURE_NOTICE = /^(?:interrupted|aborted|cancelled|canceled|stopped|killed|disconnected|crashed|timed out)\b|\b(?:session (?:interrupted|aborted|ended unexpectedly|disconnected|timed out)|process (?:killed|crashed)|request failed)\b/i;
 
 export const tagMessage = (id: string, text: string): string =>
-  extractMessageId(text) !== undefined ? text : `${text}\n\n<!-- foreman:id=${id} -->`;
+  extractMessageId(text) === id ? text : `${text}\n\n<!-- foreman:id=${id} -->`;
 
-export const extractMessageId = (text: string): string | undefined =>
-  ID_TAG_TAIL.exec(text)?.[1] ?? ID_TAG_HEAD.exec(text)?.[1];
+/** 线性时间提取首尾的程序消息编号（避免嵌套量词回溯 ReDoS），兼容各类包装标签与旧前缀 */
+export function extractMessageId(text: string): string | undefined {
+  let tail = text.trimEnd();
+  for (let i = 0; i < 16; i++) {
+    const matched = ID_COMMENT_TAIL.exec(tail);
+    if (matched) return matched[1];
+    const close = CLOSE_TAG.exec(tail);
+    if (close) {
+      const reminder = TAIL_REMINDER_BLOCK.exec(tail);
+      tail = tail.slice(0, reminder ? reminder.index : close.index).trimEnd();
+      continue;
+    }
+    break;
+  }
+  let head = text.trimStart();
+  for (let i = 0; i < 16; i++) {
+    const matched = ID_COMMENT_HEAD.exec(head);
+    if (matched) return matched[1];
+    const pair = HEAD_TAG_PAIR.exec(head);
+    if (pair) {
+      head = head.slice(pair[0].length).trimStart();
+      continue;
+    }
+    const open = OPEN_TAG.exec(head);
+    if (open) {
+      head = head.slice(open[0].length).trimStart();
+      continue;
+    }
+    break;
+  }
+  return undefined;
+}
 
-const normalizePath = (p: string | null | undefined): string | undefined => {
+export const normalizePath = (p: string | null | undefined): string | undefined => {
   if (!p) return undefined;
   let resolved = p;
-  try {
-    resolved = realpathSync(p);
-  } catch {
-    // 目录已删除时退回原始路径
+  if (process.platform === "win32" || !/^[A-Za-z]:[\\/]/.test(p)) {
+    try {
+      resolved = realpathSync(p);
+    } catch {
+      resolved = resolve(p);
+    }
   }
-  return resolved.replace(/^\/private(?=\/var\/|\/tmp\/)/, "");
+  let normalized = resolved.replaceAll("\\", "/").replace(/\/+$/, "") || "/";
+  normalized = normalized.replace(/^\/private(?=\/var\/|\/tmp\/)/, "");
+  if (process.platform === "win32" || /^[A-Za-z]:\//.test(normalized)) {
+    normalized = normalized.replace(/^[A-Za-z]:/, (d) => d.toLowerCase());
+  }
+  return normalized;
 };
 
 const parseOptionalTime = (value: string | number | undefined): Time | undefined => {
@@ -180,8 +230,9 @@ export class AlmaHerdrTool implements Tool {
   private readonly archiveIds = new Map<string, string>();
   private readonly firstSeenAt = new Map<string, Time>();
   private readonly lastActivity = new Map<string, { sig: string; at: Time }>();
-  /** 记住每个 agent 的模型启动参数模板（如 codex 使用 ["-m", "{model}"]） */
+  /** 记住每个 agent 的模型启动参数模板与默认权限模式 */
   private readonly launchModelArgs = new Map<SupportedAgent, string[]>();
+  private readonly defaultPermissionModes = new Map<SupportedAgent, string>();
 
   constructor({ url, worktrees, confirmMs = 30_000 }: AlmaHerdrOptions) {
     this.alma = new AlmaClient(url, worktrees);
@@ -195,6 +246,9 @@ export class AlmaHerdrTool implements Tool {
       available.map(async (agent): Promise<Provider> => {
         const data = herdrModelsSchema.parse(await this.alma.request("GET", `/api/herdr/models?agent=${encodeURIComponent(agent)}`));
         if (data.launch?.model?.length) this.launchModelArgs.set(agent, data.launch.model);
+        else this.launchModelArgs.delete(agent);
+        if (data.defaultPermissionMode) this.defaultPermissionModes.set(agent, data.defaultPermissionMode);
+        else this.defaultPermissionModes.delete(agent);
         const topEfforts = data.efforts ?? [];
         return {
           value: agent,
@@ -230,13 +284,14 @@ export class AlmaHerdrTool implements Tool {
     const workspaces = await this.alma.workspaces();
     const target = workspaces.find((w) => w.id === place);
     if (!target) return;
+    // 先确认工作树没有未提交/未跟踪改动，有改动直接拒绝且不碰任何会话
+    if (existsSync(target.path)) {
+      const { stdout } = await run("git", ["status", "--porcelain"], { cwd: target.path, timeoutMs: 30_000 });
+      if (stdout.trim()) throw new Error("工作树有未提交的内容，不能归档");
+    }
     const dir = normalizePath(target.path);
-    // 在删除工作树前先匹配活动 pane，避免目录删除后 realpath 失效导致漏关 pane
     const panes = dir ? await this.activePanes(dir).catch(() => []) : [];
-    // 先删工作树；有未提交内容时会拒绝并抛错，不会提前关掉会话
-    await this.alma.archive(place);
-    if (!panes.length) return;
-    // 工作树删掉后，把留在这个目录上的活动 Herdr 会话归档，记录留在工具里
+    // 在目录尚未删除前归档 pane：既保留 Herdr 归档记录（避免目录已删触发 spawn_failed），也释放 Windows 目录占用
     for (const { chat } of panes) {
       try {
         const archived = z
@@ -251,10 +306,30 @@ export class AlmaHerdrTool implements Tool {
           this.archiveIds.set(chat.pane_id, archived.chat.id);
         }
       } catch {
-        // 归档失败（如无 session_id 或目录已删导致替换 shell 启动失败）时关闭 tab，不影响工作树已归档的事实
         await this.alma.request("POST", "/api/herdr/close", { pane: chat.pane_id }).catch(() => {});
       }
+      this.firstSeenAt.delete(chat.pane_id);
+      this.lastActivity.delete(chat.pane_id);
     }
+    // 归档掉临时工作区最后一个代理 pane 时，Herdr 会自动补一个空白 shell tab（agent: null）保活工作区；顺手关掉以清理临时工作区并释放 Windows 目录占用
+    if (dir && panes.length) {
+      try {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const { workspaces: herdrWs } = herdrWorkspacesSchema.parse(await this.alma.request("GET", "/api/herdr/workspaces"));
+          const own = herdrWs.filter((w) => normalizePath(w.folder) === dir);
+          if (!own.length) break;
+          const shells = own.flatMap((w) => w.chats).filter((c) => !c.agent);
+          for (const chat of shells) {
+            await this.alma.request("POST", "/api/herdr/close", { pane: chat.pane_id }).catch(() => {});
+          }
+          if (!shells.length && attempt > 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      } catch {
+        // 忽略清理空白 shell 时的偶发失败，不阻塞工作树删除
+      }
+    }
+    await this.alma.archive(place);
   }
 
   // ---- 会话 ----
@@ -263,19 +338,33 @@ export class AlmaHerdrTool implements Tool {
     const dir = await this.placeDir(place);
     if (!dir) return [];
 
-    const active = await this.activePanes(dir);
-    const activeSessions = await Promise.all(
+    // Herdr 的空闲会话会自动休眠（仍在 activePanes 中且可续接）；已归档会话无法再 send，不暴露为可续接会话，仅通过 entries() 保留回读
+    const { matched: active, allPaneIds } = await this.listActivePanes(dir);
+    for (const pid of this.firstSeenAt.keys()) if (!allPaneIds.has(pid)) this.firstSeenAt.delete(pid);
+    for (const pid of this.lastActivity.keys()) if (!allPaneIds.has(pid)) this.lastActivity.delete(pid);
+
+    return Promise.all(
       active.map(async ({ chat }): Promise<ToolSession> => {
         const meta = await this.peekChat(chat.pane_id);
         if (meta?.session_id) this.sessionIds.set(chat.pane_id, meta.session_id);
         const running = !SETTLED_STATUS.has(chat.status);
         const lastItem = meta?.page?.items.at(-1);
         const now = Date.now();
-        const sig = JSON.stringify([chat.status, meta?.page?.end, lastItem?.id, lastItem?.text?.length]);
-        const itemTime = parseOptionalTime(lastItem?.time);
         const prevAct = this.lastActivity.get(chat.pane_id);
-        const updatedAt = itemTime ?? (prevAct?.sig === sig ? prevAct.at : now);
-        this.lastActivity.set(chat.pane_id, { sig, at: updatedAt });
+        let updatedAt: Time;
+        if (meta === undefined && prevAct !== undefined) {
+          // peekChat 瞬时失败时不重置卡死计时器
+          updatedAt = prevAct.at;
+        } else {
+          const sig = JSON.stringify([chat.status, meta?.page?.end, lastItem?.id, lastItem?.text?.length]);
+          const itemTime = parseOptionalTime(lastItem?.time);
+          updatedAt = itemTime ?? (prevAct?.sig === sig ? prevAct.at : now);
+          this.lastActivity.set(chat.pane_id, { sig, at: updatedAt });
+        }
+        // 重启后首次见到多页会话时，补读一次完整记录锁定真实首条时间，避免把最后一条时间当成 createdAt
+        if (!this.firstSeenAt.has(chat.pane_id) && meta?.page?.start !== undefined && meta.page.start > 0) {
+          await this.readActiveTranscript(chat.pane_id).catch(() => undefined);
+        }
         const firstTime = parseOptionalTime(meta?.page?.items[0]?.time);
         const prevFirst = this.firstSeenAt.get(chat.pane_id);
         const createdAt = Math.min(prevFirst ?? Infinity, firstTime ?? updatedAt);
@@ -295,46 +384,19 @@ export class AlmaHerdrTool implements Tool {
         };
       }),
     );
-
-    const activeAgentSessions = new Set(
-      activeSessions.map((s) => this.sessionIds.get(s.id)).filter((id): id is string => Boolean(id)),
-    );
-    const archived = await this.archivedChats(dir);
-    const archivedSessions: ToolSession[] = [];
-    for (const c of archived) {
-      if (c.session && activeAgentSessions.has(c.session)) continue;
-      // 如果本机记录曾以 pane_id 指向这个归档会话，沿用原 id 以便上层对上
-      const mappedPane = [...this.archiveIds.entries()].find(([, aid]) => aid === c.id)?.[0]
-        ?? (c.session ? [...this.sessionIds.entries()].find(([, sid]) => sid === c.session)?.[0] : undefined);
-      const id = mappedPane ?? `archive:${c.id}`;
-      this.archiveIds.set(id, c.id);
-      const at = c.last_active_at ?? c.archived_at ?? Date.now();
-      const title = c.tab && !DEFAULT_TAB.test(c.tab) ? c.tab : c.title || c.tab || "会话";
-      archivedSessions.push({
-        id,
-        title,
-        model: `${c.agent ?? "herdr"}/默认`,
-        running: false,
-        createdAt: at,
-        updatedAt: at,
-        version: `archived:${c.id}:${at}`,
-      });
-    }
-
-    return [...activeSessions, ...archivedSessions];
   }
 
   async entries(session: string): Promise<Entry[]> {
     const activeItems = await this.readActiveTranscript(session);
-    if (activeItems !== undefined) return toHerdrEntries(activeItems);
+    if (activeItems !== undefined) return toHerdrEntries(activeItems, this.firstSeenAt.get(session));
 
-    // 刚启动或刚打开的活动 pane 可能尚未落盘 transcript，返回空记录而不是报错中断整轮读取
+    // 刚启动或刚打开的活动 pane 尚未落盘 transcript（not_found / no_session），返回空记录而不是报错中断整轮读取
     if (!session.startsWith("archive:") && (await this.findActivePane(session))) return [];
 
     const archiveId = await this.resolveArchiveId(session);
     if (!archiveId) throw new Error(`Alma Herdr 找不到会话 ${session} 的记录`);
     const archivedItems = await this.readArchivedTranscript(archiveId);
-    return toHerdrEntries(archivedItems);
+    return toHerdrEntries(archivedItems, this.firstSeenAt.get(session));
   }
 
   async start(place: string, { id, agent, title, text }: { id: string; agent: Agent; title: string; text: string }): Promise<string> {
@@ -342,9 +404,9 @@ export class AlmaHerdrTool implements Tool {
     if (!dir) throw new Error(`Alma 里找不到工作区 ${place}`);
     const { agentName, modelArgs } = await this.validateAgent(agent);
 
-    // 幂等：如果上次创建后中途断了，按消息编号找回同一个会话
+    // 幂等：如果上次创建后中途断了，按消息编号找回同一个会话；读不到记录时不吞错，防止重复启动
     for (const existing of await this.sessions(place)) {
-      const items = await this.entries(existing.id).catch(() => []);
+      const items = await this.entries(existing.id);
       if (items.some((e) => e.type === "message" && e.id === id)) return existing.id;
     }
 
@@ -376,10 +438,10 @@ export class AlmaHerdrTool implements Tool {
     }
     if (agent.mode && (agent.mode === "ask" || agent.mode === "bypass")) {
       const current = await this.peekChat(paneId);
-      const currentPerm = current?.settings?.permissionMode;
-      const isBypass = currentPerm ? BYPASS_PERMISSIONS.has(currentPerm) : true;
+      const effectivePerm = current?.settings?.permissionMode ?? this.defaultPermissionModes.get(agentName);
       const wantBypass = agent.mode === "bypass";
-      if (isBypass !== wantBypass) {
+      const isBypass = effectivePerm ? BYPASS_PERMISSIONS.has(effectivePerm) : undefined;
+      if (isBypass === undefined || isBypass !== wantBypass) {
         await this.alma.request("POST", "/api/herdr/permission-mode", { pane_id: paneId, mode: agent.mode, agent: agentName }).catch(() => {});
       }
     }
@@ -389,7 +451,8 @@ export class AlmaHerdrTool implements Tool {
   }
 
   async send(session: string, id: string, text: string): Promise<void> {
-    const existing = await this.entries(session).catch(() => []);
+    // 读不到记录时不吞错，防止重复发送
+    const existing = await this.entries(session);
     if (existing.some((e) => e.type === "message" && e.id === id)) return;
 
     const chat = await this.findActivePane(session);
@@ -405,21 +468,31 @@ export class AlmaHerdrTool implements Tool {
 
   async stop(session: string): Promise<void> {
     const deadline = Date.now() + this.confirmMs;
-    let lastSend = 0;
-    let slept = false;
+    let lastEscape = 0;
+    let lastSleep = 0;
+    let escapeAttempts = 0;
     while (Date.now() <= deadline) {
       const chat = await this.findActivePane(session);
       if (!chat) return;
-      if (SETTLED_STATUS.has(chat.status)) {
-        // agy 等代理在收到 escape 回到 idle 后，后台命令子进程可能仍在跑；强制休眠以彻底清理子进程且保留会话可续接
-        if (!slept && !chat.sleeping && chat.status !== "disconnected" && chat.status !== "usage_limited") {
-          slept = true;
-          await this.alma.request("POST", "/api/herdr/sleep", { pane: session, force: true }).catch(() => {});
-        }
+      const settled = SETTLED_STATUS.has(chat.status);
+      if (settled && (chat.sleeping || chat.status === "disconnected" || chat.status === "usage_limited")) {
         return;
       }
-      if (Date.now() - lastSend >= 4_000) {
-        lastSend = Date.now();
+      // 已回到空闲，或已尝试发过 escape 仍未停下（卡死前台命令/blocked 弹窗）：强制休眠清理前台与后台子进程，同时保留会话可续接
+      if (settled || (escapeAttempts > 0 && Date.now() - lastEscape >= 3_500)) {
+        if (Date.now() - lastSleep >= 3_500) {
+          lastSleep = Date.now();
+          const sleepRes = await this.requestSleep(session);
+          if (sleepRes === "ok") {
+            const after = await this.findActivePane(session);
+            if (!after || SETTLED_STATUS.has(after.status)) return;
+          } else if (sleepRes === "unsupported" && settled) {
+            return;
+          }
+        }
+      } else if (Date.now() - lastEscape >= 3_500) {
+        lastEscape = Date.now();
+        escapeAttempts++;
         await this.alma.request("POST", "/api/herdr/rpc", {
           method: "pane.send_keys",
           params: { pane_id: session, keys: ["escape"] },
@@ -432,6 +505,20 @@ export class AlmaHerdrTool implements Tool {
 
   // ---- 内部辅助 ----
 
+  private async requestSleep(paneId: string): Promise<"ok" | "busy" | "unsupported" | "failed"> {
+    try {
+      const raw = await this.alma.request("POST", "/api/herdr/sleep", { pane: paneId, force: true });
+      const parsed = herdrSleepResultSchema.parse(raw);
+      if (!parsed.error && parsed.ok !== false) return "ok";
+      if (parsed.error?.code === "busy") return "busy";
+      if (parsed.error?.code === "no_session" || parsed.error?.code === "not_found") return "unsupported";
+      return "failed";
+    } catch (error) {
+      if (error instanceof Error && /（404）/.test(error.message)) return "unsupported";
+      return "failed";
+    }
+  }
+
   private async validateAgent({ model, thinking }: Agent): Promise<{ agentName: SupportedAgent; modelArgs: string[] }> {
     const { provider, model: modelId } = split(model);
     if (!SUPPORTED_AGENTS.includes(provider as SupportedAgent) || !modelId) {
@@ -443,7 +530,7 @@ export class AlmaHerdrTool implements Tool {
     if (!foundProvider) throw new Error(`Alma Herdr 未安装 ${agentName}`);
     const foundModel = foundProvider.models.find((m) => m.value === modelId);
     if (!foundModel) throw new Error(`Alma Herdr 的 ${agentName} 里没有模型 ${modelId}`);
-    if (thinking && foundModel.thinking.length && !foundModel.thinking.some((t) => t.value === thinking)) {
+    if (thinking && !foundModel.thinking.some((t) => t.value === thinking)) {
       throw new Error(`Alma Herdr 的 ${model} 没有 ${thinking} 这个思考档位`);
     }
     const template = this.launchModelArgs.get(agentName) ?? ["--model", "{model}"];
@@ -451,32 +538,37 @@ export class AlmaHerdrTool implements Tool {
     return { agentName, modelArgs };
   }
 
-  /** 新工作树首次打开代理时会弹出目录/仓库信任确认，仅对明确的信任弹窗自动确认；非信任弹窗关闭刚新建的孤儿 pane */
+  /** 新工作树首次打开代理时会弹出目录/仓库信任确认，仅对明确的信任弹窗自动确认；非信任弹窗或后续失败关闭刚新建的孤儿 pane */
   private async handleTrustPrompt(
     dir: string,
     beforePanes: Set<string>,
     message: string,
     taggedText: string,
   ): Promise<z.infer<typeof herdrTaskResultSchema>> {
-    const createdPane = (await this.activePanes(dir)).find((p) => !beforePanes.has(p.chat.pane_id))?.chat.pane_id;
-    const pane = /--pane (\S+)/.exec(message)?.[1] ?? /chat (hc:\S+)/.exec(message)?.[1] ?? createdPane;
+    const explicitPane = /--pane ([^\s`'",;)]+)/.exec(message)?.[1] ?? /chat (hc:[^\s`'",;)]+)/.exec(message)?.[1];
+    const newPanes = (await this.activePanes(dir)).filter((p) => !beforePanes.has(p.chat.pane_id)).map((p) => p.chat.pane_id);
+    const pane = explicitPane ?? (newPanes.length === 1 ? newPanes[0] : undefined);
     const cleanupOrphan = async () => {
+      // 仅关闭明确属于本次启动且新建的孤儿 pane，避免并发启动时误关兄弟审核会话
       if (pane && !beforePanes.has(pane)) {
         await this.alma.request("POST", "/api/herdr/close", { pane }).catch(() => {});
       }
     };
-    let screen = "";
-    if (pane && !TRUST_PROMPT.test(message)) {
+    let screen: string | undefined;
+    const readScreen = async () => {
+      if (screen !== undefined || !pane) return screen ?? "";
       const read = await this.alma
         .request("POST", "/api/herdr/rpc", { method: "pane.read", params: { pane_id: pane } })
         .catch(() => undefined);
       screen = (read as { result?: { read?: { text?: string } } } | undefined)?.result?.read?.text ?? "";
-    }
-    if (!TRUST_PROMPT.test(message) && !TRUST_PROMPT.test(screen)) {
+      return screen;
+    };
+    if (!TRUST_PROMPT.test(message) && !TRUST_PROMPT.test(await readScreen())) {
       await cleanupOrphan();
       throw new Error(`Alma Herdr 会话等待人工处理：${message}`);
     }
-    const option = Number(/--option (\d+)/.exec(message)?.[1] ?? trustOptionFromScreen(screen));
+    const optionFromMsg = /--option (\d+)/.exec(message)?.[1];
+    const option = Number(optionFromMsg ?? trustOptionFromScreen(await readScreen()));
     if (!pane || !Number.isFinite(option) || option < 1) {
       await cleanupOrphan();
       throw new Error(`Alma Herdr 目录信任弹窗无法自动确认：${message}`);
@@ -484,9 +576,9 @@ export class AlmaHerdrTool implements Tool {
     const answer = (await this.alma
       .request("POST", "/api/herdr/answer", { pane, option })
       .catch(() => ({ error: { code: "answer_failed" } }))) as { error?: { code?: string; message?: string } };
-    if (answer.error && screen) {
-      // Herdr 尚未识别新版无序号的 "Trust this repository?" 界面时，按选项偏移发方向键和回车
-      const keys = trustKeysFromScreen(screen, option);
+    if (answer.error) {
+      // Herdr 尚未识别新版无序号的 "Trust this repository?" 界面时，读屏按选项偏移发方向键和回车
+      const keys = trustKeysFromScreen(await readScreen(), option);
       if (keys.length) {
         await this.alma.request("POST", "/api/herdr/rpc", { method: "pane.send_keys", params: { pane_id: pane, keys } });
       }
@@ -498,17 +590,29 @@ export class AlmaHerdrTool implements Tool {
       if (chat && (chat.status === "idle" || chat.status === "done")) break;
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
-    return herdrTaskResultSchema.parse(await this.alma.request("POST", "/api/herdr/task", { pane, text: taggedText }));
+    const next = herdrTaskResultSchema.parse(await this.alma.request("POST", "/api/herdr/task", { pane, text: taggedText }));
+    if (next.error || !next.result?.pane_id) {
+      await cleanupOrphan();
+    }
+    return next;
   }
 
   /** 等到消息编号真正出现在会话记录里，避免 transcript 尚未落盘或编号被吞时误判发送成功 */
   private async confirmDispatched(paneId: string, id: string): Promise<void> {
     const deadline = Date.now() + this.confirmMs;
     while (Date.now() <= deadline) {
-      const items = await this.readTailTranscript(paneId, 50);
-      if (items?.some((it) => it.kind === "user" && extractMessageId(it.text ?? "") === id)) return;
+      const tail = await this.readTailTranscript(paneId, 50);
+      if (tail?.items.some((it) => it.kind === "user" && extractMessageId(it.text ?? "") === id)) return;
+      // 代理输出极快超过尾部 50 条窗口时，回退读全量分页核对，避免假超时
+      if (tail && tail.start > 0) {
+        const full = await this.readActiveTranscript(paneId).catch(() => undefined);
+        if (full?.some((it) => it.kind === "user" && extractMessageId(it.text ?? "") === id)) return;
+      }
       const chat = await this.findActivePane(paneId);
-      if (chat?.status === "disconnected") {
+      if (!chat) {
+        throw new Error(`Alma Herdr 会话 ${paneId} 在确认消息前已关闭`);
+      }
+      if (chat.status === "disconnected") {
         throw new Error(`Alma Herdr 会话在接收消息前已断开：${chatError(chat) ?? "disconnected"}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -521,18 +625,24 @@ export class AlmaHerdrTool implements Tool {
     return normalizePath(ws?.path);
   }
 
-  private async activePanes(dir: string): Promise<{ workspaceId: string; chat: HerdrChat }[]> {
+  private async listActivePanes(dir: string): Promise<{ matched: { workspaceId: string; chat: HerdrChat }[]; allPaneIds: Set<string> }> {
     const { workspaces } = herdrWorkspacesSchema.parse(await this.alma.request("GET", "/api/herdr/workspaces"));
-    const out: { workspaceId: string; chat: HerdrChat }[] = [];
+    const matched: { workspaceId: string; chat: HerdrChat }[] = [];
+    const allPaneIds = new Set<string>();
     for (const w of workspaces) {
       const wDir = normalizePath(w.folder);
       for (const chat of w.chats) {
+        allPaneIds.add(chat.pane_id);
         if (!chat.agent) continue;
         const cDir = normalizePath(chat.cwd) ?? wDir;
-        if (cDir === dir) out.push({ workspaceId: w.workspace_id, chat });
+        if (cDir === dir) matched.push({ workspaceId: w.workspace_id, chat });
       }
     }
-    return out;
+    return { matched, allPaneIds };
+  }
+
+  private async activePanes(dir: string): Promise<{ workspaceId: string; chat: HerdrChat }[]> {
+    return (await this.listActivePanes(dir)).matched;
   }
 
   private async findActivePane(paneId: string): Promise<HerdrChat | undefined> {
@@ -542,18 +652,6 @@ export class AlmaHerdrTool implements Tool {
       if (found) return found;
     }
     return undefined;
-  }
-
-  private async archivedChats(dir: string) {
-    try {
-      const { chats } = herdrArchiveListSchema.parse(await this.alma.request("GET", "/api/herdr/archive"));
-      return chats.filter((c) => {
-        const cDir = normalizePath(c.cwd) ?? normalizePath(c.folder);
-        return cDir === dir;
-      });
-    } catch {
-      return [];
-    }
   }
 
   private async peekChat(paneId: string) {
@@ -567,7 +665,7 @@ export class AlmaHerdrTool implements Tool {
     }
   }
 
-  private async readTailTranscript(paneId: string, limit: number): Promise<HerdrItem[] | undefined> {
+  private async readTailTranscript(paneId: string, limit: number): Promise<{ items: HerdrItem[]; start: number } | undefined> {
     if (paneId.startsWith("archive:")) return undefined;
     try {
       const parsed = herdrTranscriptSchema.parse(
@@ -575,7 +673,7 @@ export class AlmaHerdrTool implements Tool {
       );
       if (parsed.error || !parsed.page) return undefined;
       if (parsed.session_id) this.sessionIds.set(paneId, parsed.session_id);
-      return parsed.page.items;
+      return { items: parsed.page.items, start: parsed.page.start ?? 0 };
     } catch {
       return undefined;
     }
@@ -603,20 +701,30 @@ export class AlmaHerdrTool implements Tool {
     return raw.items;
   }
 
+  /**
+   * 按字节偏移 start/end 向前翻完所有分页；首页明确返回 not_found/no_session 时返回 undefined，
+   * 其余错误（网络超时、HTTP 5xx、翻页中途出错或页数超限）均严格抛错，绝不返回截断记录。
+   */
   private async readPaged(pathOf: (before?: number) => string): Promise<{ sessionId?: string; items: HerdrItem[] } | undefined> {
     let before: number | undefined;
-    const all: HerdrItem[] = [];
+    const chunks: HerdrItem[][] = [];
     let sessionId: string | undefined;
-    for (let pages = 0; pages < 200; pages++) {
-      let parsed: z.infer<typeof herdrTranscriptSchema>;
-      try {
-        parsed = herdrTranscriptSchema.parse(await this.alma.request("GET", pathOf(before)));
-      } catch {
-        return pages === 0 ? undefined : { ...(sessionId && { sessionId }), items: all };
+    const maxPages = 200;
+    for (let pages = 0; pages < maxPages; pages++) {
+      const parsed = herdrTranscriptSchema.parse(await this.alma.request("GET", pathOf(before)));
+      if (parsed.error) {
+        const missing =
+          (parsed.error.code !== undefined && NO_TRANSCRIPT_CODES.has(parsed.error.code)) ||
+          (parsed.error.message !== undefined && /no chat transcript|pane not found/i.test(parsed.error.message));
+        if (pages === 0 && missing) return undefined;
+        throw new Error(`Alma Herdr 读取会话记录失败：${parsed.error.message ?? parsed.error.code ?? "原因不明"}`);
       }
-      if (parsed.error || !parsed.page) return pages === 0 ? undefined : { ...(sessionId && { sessionId }), items: all };
+      if (!parsed.page) {
+        if (pages === 0) return undefined;
+        throw new Error("Alma Herdr 翻页读取会话记录时缺少 page 字段");
+      }
       if (parsed.session_id) sessionId = parsed.session_id;
-      all.unshift(...parsed.page.items);
+      chunks.push(parsed.page.items);
       // 真实 Herdr API 不返回 hasMore，只返回字节偏移 start/end；start > 0 且严格递减即还有更早的页
       if (
         parsed.page.hasMore === false ||
@@ -625,11 +733,11 @@ export class AlmaHerdrTool implements Tool {
         parsed.page.items.length === 0 ||
         (before !== undefined && parsed.page.start >= before)
       ) {
-        break;
+        return { ...(sessionId && { sessionId }), items: flattenUnique(chunks) };
       }
       before = parsed.page.start;
     }
-    return { ...(sessionId && { sessionId }), items: all };
+    throw new Error(`Alma Herdr 会话记录超过 ${maxPages} 页上限，未能读取完整`);
   }
 
   private async resolveArchiveId(session: string): Promise<string | undefined> {
@@ -645,67 +753,82 @@ export class AlmaHerdrTool implements Tool {
   }
 }
 
-/** 从信任弹窗屏幕中找出 "Yes, I trust ..." 对应的选项序号（1-indexed） */
-function trustOptionFromScreen(screen: string): number {
+function flattenUnique(chunks: HerdrItem[][]): HerdrItem[] {
+  const seen = new Set<string>();
+  const out: HerdrItem[] = [];
+  for (let i = chunks.length - 1; i >= 0; i--) {
+    for (const item of chunks[i]!) {
+      if (item.id) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+      }
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/** 解析信任弹窗里的选项列表和当前光标所在下标（0-indexed） */
+function parseTrustMenu(screen: string): { options: { num?: number; text: string }[]; cursorIdx: number } {
   const lines = screen.split("\n").map((l) => l.trim());
   const start = lines.findIndex((l) => TRUST_PROMPT.test(l));
   const tail = start >= 0 ? lines.slice(start + 1) : lines;
-  const options: string[] = [];
-  let inList = false;
+  const blocks: string[][] = [];
+  let current: string[] = [];
   for (const line of tail) {
-    const numbered = /^(\d+)\.\s+(.+)$/.exec(line);
-    if (numbered) {
-      if (/\byes\b.*\btrust\b/i.test(numbered[2]!)) return Number(numbered[1]);
+    if (!line || /enter to confirm|esc to cancel|press enter/i.test(line)) {
+      if (current.length) {
+        blocks.push(current);
+        current = [];
+      }
       continue;
     }
-    if (/^[❯›>]\s+/.test(line)) {
-      inList = true;
-      options.push(line.replace(/^[❯›>]\s+/, ""));
-      continue;
-    }
-    if (inList) {
-      if (!line || /enter to confirm|esc to cancel/i.test(line)) break;
-      options.push(line);
-    }
+    current.push(line);
   }
-  const idx = options.findIndex((o) => /\byes\b.*\btrust\b/i.test(o));
-  return idx >= 0 ? idx + 1 : 0;
+  if (current.length) blocks.push(current);
+
+  const menu = blocks.find((block) => block.some((l) => /^[❯›>]\s*/.test(l) || /^\d+\.\s+/.test(l)));
+  if (!menu) return { options: [], cursorIdx: -1 };
+
+  const options: { num?: number; text: string }[] = [];
+  let cursorIdx = -1;
+  for (const line of menu) {
+    const cursor = /^[❯›>]\s*(.+)$/.exec(line);
+    const body = cursor ? cursor[1]! : line;
+    const numbered = /^(\d+)\.\s+(.+)$/.exec(body);
+    if (cursor) cursorIdx = options.length;
+    options.push(numbered ? { num: Number(numbered[1]), text: numbered[2]! } : { text: body });
+  }
+  return { options, cursorIdx };
+}
+
+/** 从信任弹窗屏幕中找出 "Yes, I trust ..." 对应的选项序号（1-indexed） */
+export function trustOptionFromScreen(screen: string): number {
+  const { options } = parseTrustMenu(screen);
+  for (let i = 0; i < options.length; i++) {
+    const opt = options[i]!;
+    if (/\byes\b.*\btrust\b/i.test(opt.text)) return opt.num ?? i + 1;
+  }
+  return 0;
 }
 
 /** 按屏幕当前光标行和目标选项序号生成按键序列 */
-function trustKeysFromScreen(screen: string, option: number): string[] {
-  const lines = screen.split("\n").map((l) => l.trim());
-  const start = lines.findIndex((l) => TRUST_PROMPT.test(l));
-  const tail = start >= 0 ? lines.slice(start + 1) : lines;
-  let cursorIdx = -1;
-  let optionCount = 0;
-  let inList = false;
-  for (const line of tail) {
-    if (/^[❯›>]\s+/.test(line)) {
-      inList = true;
-      cursorIdx = optionCount;
-      optionCount++;
-      continue;
-    }
-    if (/^\d+\.\s+/.test(line)) {
-      inList = true;
-      optionCount++;
-      continue;
-    }
-    if (inList) {
-      if (!line || /enter to confirm|esc to cancel/i.test(line)) break;
-      optionCount++;
-    }
-  }
-  if (cursorIdx < 0) return [];
-  const diff = option - 1 - cursorIdx;
+export function trustKeysFromScreen(screen: string, option: number): string[] {
+  const { options, cursorIdx } = parseTrustMenu(screen);
+  if (cursorIdx < 0 || !options.length) return [];
+  const targetIdx = options.findIndex((o, i) => (o.num ?? i + 1) === option);
+  if (targetIdx < 0) return [];
+  const diff = targetIdx - cursorIdx;
   if (diff === 0) return ["enter"];
   return [...Array<string>(Math.abs(diff)).fill(diff > 0 ? "down" : "up"), "enter"];
 }
 
 function chatError(chat: HerdrChat): string | undefined {
   if (chat.status === "usage_limited") {
-    return chat.usage_limit?.reset_text ? `Usage limit reached. Resets ${chat.usage_limit.reset_text}` : "Usage limit reached";
+    const reset = chat.usage_limit?.reset_text?.trim();
+    if (!reset) return "Usage limit reached";
+    const normalized = /^\d+\s*(?:d|h|m|s)\b/i.test(reset) ? `in ${reset}` : reset;
+    return `Usage limit reached. Resets ${normalized}`;
   }
   if (chat.status === "disconnected") {
     return chat.disconnected?.command ? `disconnected: ${chat.disconnected.command}` : "disconnected";
@@ -714,16 +837,18 @@ function chatError(chat: HerdrChat): string | undefined {
 }
 
 /** 把 Herdr 的 transcript 条目转成 Foreman 的统一 Entry */
-export function toHerdrEntries(items: HerdrItem[]): Entry[] {
-  let cursor = items.map((it) => parseOptionalTime(it.time)).find((t): t is Time => t !== undefined) ?? Date.now();
+export function toHerdrEntries(items: HerdrItem[], fallbackAt: Time = 0): Entry[] {
+  let cursor = items.map((it) => parseOptionalTime(it.time)).find((t): t is Time => t !== undefined) ?? fallbackAt;
   const entries: Entry[] = [];
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
     const at = parseTime(item.time, cursor);
     cursor = at;
     if (item.kind === "user") {
       const text = item.text ?? "";
-      const id = extractMessageId(text) ?? item.id;
-      entries.push({ at, type: "message", ...(id !== undefined && { id }) });
+      // 无程序编号且无工具 id 的人工消息补一个稳定非程序 id，确保 transcript.ts 能识别为 humanAt
+      const id = extractMessageId(text) ?? item.id ?? `herdr-user:${i}`;
+      entries.push({ at, type: "message", id });
       continue;
     }
     if (item.kind === "assistant") {
@@ -736,7 +861,7 @@ export function toHerdrEntries(items: HerdrItem[]): Entry[] {
       continue;
     }
     if (item.kind === "notice") {
-      if (item.text && /interrupt|abort|cancel|error|fail|limit/i.test(item.text)) {
+      if (item.text && (quotaResetAt(item.text, at) !== undefined || FAILURE_NOTICE.test(item.text))) {
         entries.push({ at, type: "error", text: item.text });
       }
       continue;

@@ -241,7 +241,7 @@ export function toEntries(messages: Message[]): Entry[] {
     const spent = metadata?.usage?.streamingDurationMs;
     // updatedAt 之后还会因为别的原因变，有用时就用用时
     const end: Time = spent === undefined ? Date.parse(updatedAt) : at + spent;
-    const parts = message.parts.filter((p) => p.type !== "step-start" && !(p.type === "text" && !p.text?.trim()));
+    const parts = message.parts.filter((p) => p.type !== "step-start" && p.type !== "reasoning" && !(p.type === "text" && !p.text?.trim()));
     const entries = parts.map((p, i): Entry => {
       const time = i === parts.length - 1 ? end : at;
       return p.type === "text" ? { at: time, type: "reply", text: p.text! } : { at: time, type: "other" };
