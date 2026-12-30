@@ -148,10 +148,25 @@ describe("依赖", () => {
     assert.deepEqual(started(run({ ...t, journal })), ["dev"]);
   });
 
-  test("前置冲突：先让会话合，合不了就停", () => {
+  test("前置冲突：先让会话合，合不了就停；合完后也必须给出 finished 且工作树干净才进开发", () => {
     const conflict = { clean: true, base: "conflict" } as const;
     assert.deepEqual(started(run(task(), local([], conflict))), ["base"]);
     assert.equal(stopReason(run(task(), local([worked("base/0/0", { kind: "finished" })], conflict))), "dependency_conflict");
+    // 即使 base 已变为 ready，只要本机启动过 base 会话且未给 finished，仍先追问再进开发
+    assert.deepEqual(
+      run(task(), local([worked("base/0/0", { kind: "malformed" })], { clean: true, base: "ready" })),
+      [{ type: "send", session: "s1", key: "issue:1/1/base/0/0/ask", prompt: "result" }],
+    );
+    // base 给了 finished 但工作树脏，先 tidy 清理干净再进开发
+    assert.deepEqual(
+      run(task(), local([worked("base/0/0", { kind: "finished" })], { clean: false, base: "ready" })),
+      [{ type: "send", session: "s1", key: "issue:1/1/base/0/tidy/0", prompt: "tidy" }],
+    );
+    // base 给了 finished 且工作树干净，正式进入 dev
+    assert.deepEqual(
+      started(run(task(), local([worked("base/0/0", { kind: "finished" })], { clean: true, base: "ready" }))),
+      ["dev"],
+    );
   });
 
   test("已完成的单：前置都进主干就改目标，没进就写明先合并谁", () => {
@@ -284,8 +299,26 @@ describe("开发", () => {
       ],
     });
     assert.equal(stopReason(run(task(), local([ask3, s2]), { settings: cfg })), "no_result");
-    // 已建出 PR 时即使最后 malformed 也直接推进，不再追问
-    assert.deepEqual(appended(run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), local([s1]), { settings: cfg })), [{ type: "adopted" }]);
+    // 已建出 PR 但本机开发会话未给 finished（malformed/crashed/paused）时不直接推进，仍走追问/重试/续接
+    assert.deepEqual(
+      run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), local([s1]), { settings: cfg }),
+      [{ type: "send", session: "s1", key: `${k0}/ask`, prompt: "result" }],
+    );
+    assert.deepEqual(
+      started(run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), local([worked("dev/0/0", { kind: "crashed" })]), { settings: cfg })),
+      ["dev"],
+    );
+    assert.deepEqual(
+      run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), local([worked("dev/0/0", { kind: "paused" })]), { settings: cfg }),
+      [{ type: "send", session: "s1", key: "issue:1/1/dev/0/1", prompt: "dev" }],
+    );
+    // 已建出 PR 且回复 finished 但工作树不干净时，先 tidy 再 adopted
+    assert.deepEqual(
+      run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), local([worked("dev/0/0", { kind: "finished" })], { clean: false, base: "ready" }), { settings: cfg }),
+      [{ type: "send", session: "s1", key: "issue:1/1/dev/0/tidy/0", prompt: "tidy" }],
+    );
+    // 转交接手或无 Issue 的 PR（本机当前轮次未启动过开发会话）时，直接 adopted
+    assert.deepEqual(appended(run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), local([]), { settings: cfg })), [{ type: "adopted" }]);
     // asks 为 0 时不追问，直接新开会话重试
     assert.deepEqual(started(run(task(), local([s1]), { settings: settings({ asks: 0, retries: 1 }) })), ["dev"]);
   });
@@ -296,11 +329,28 @@ describe("开发", () => {
     assert.equal(stopReason(run(task(), local([first, worked("dev/0/1", { kind: "crashed" }, { id: "s2" })]))), "session_crashed");
   });
 
-  test("有没推送的代码：先让原会话处理一次，还不行才停，不丢弃", () => {
+  test("有没推送的代码：先让原会话处理并按输出协议结案，不丢弃", () => {
     const dirty = { clean: false, base: "ready" } as const;
+    const clean = { clean: true, base: "ready" } as const;
     const s = worked("dev/0/0", { kind: "finished" });
     assert.deepEqual(started(run(task(), local([s], dirty))), ["tidy"]);
-    const tidied = { ...s, turns: [...s.turns, { key: "issue:1/1/dev/0/0", outcome: { kind: "finished" } as const }, { key: "issue:1/1/dev/0/tidy/0", outcome: { kind: "finished" } as const }] };
+    // tidy 回复 question -> needs_answer，而不是 unpushed
+    const tidyQuestion = { ...s, turns: [...s.turns, { key: "issue:1/1/dev/0/tidy/0", outcome: { kind: "question" } as const }] };
+    assert.equal(stopReason(run(task(), local([tidyQuestion], dirty))), "needs_answer");
+    // tidy 未按格式回复（即使工作树已干净）-> 先走 asks 追问
+    const tidyMalformed = { ...s, turns: [...s.turns, { key: "issue:1/1/dev/0/tidy/0", outcome: { kind: "malformed" } as const }] };
+    assert.deepEqual(
+      run(task({ pr: pr({ labels: { "auto:pr": 12 } }) }), local([tidyMalformed], clean)),
+      [{ type: "send", session: "s1", key: "issue:1/1/dev/0/tidy/0/ask", prompt: "result" }],
+    );
+    // tidy 崩溃先按 retries 重试一次
+    const tidyCrashed = { ...s, turns: [...s.turns, { key: "issue:1/1/dev/0/tidy/0", outcome: { kind: "crashed" } as const }] };
+    assert.deepEqual(
+      run(task(), local([tidyCrashed], dirty)),
+      [{ type: "send", session: "s1", key: "issue:1/1/dev/0/tidy/1", prompt: "tidy" }],
+    );
+    // tidy 明确回复 finished 但工作树仍脏 -> unpushed
+    const tidied = { ...s, turns: [...s.turns, { key: "issue:1/1/dev/0/tidy/0", outcome: { kind: "finished" } as const }] };
     assert.equal(stopReason(run(task(), local([tidied], dirty))), "unpushed");
   });
 
@@ -464,9 +514,28 @@ describe("返工", () => {
 
   test("原会话不在本机时开新会话", () => assert.equal(run(fixing(0)).at(-1)?.type, "start"));
 
-  test("结束后：有提交就重新检查，说明不用改就复审，审核/评论无提交回复完成也放行，CI/冲突未解决算失败", () => {
+  test("结束后：有提交也必须给出有效结论且工作树干净才重新检查；说明不用改就复审，审核/评论无提交回复完成也放行，CI/冲突未解决算失败", () => {
     const ended = (outcome: Outcome) => local([worked("rework/0/1/0", outcome)]);
     assert.deepEqual(appended(run(fixing(0, "h2"), ended({ kind: "finished" }))), [{ type: "rework-end", result: "pushed" }]);
+    // 已有新提交但会话未给 finished（malformed/crashed/paused）时不直接推进
+    assert.deepEqual(
+      run(fixing(0, "h2"), ended({ kind: "malformed" })),
+      [{ type: "send", session: "s1", key: "issue:1/1/rework/0/1/0/ask", prompt: "result" }],
+    );
+    assert.deepEqual(started(run(fixing(0, "h2"), ended({ kind: "crashed" }))), ["rework"]);
+    assert.deepEqual(
+      run(fixing(0, "h2"), ended({ kind: "paused" })),
+      [{ type: "send", session: "s1", key: "issue:1/1/rework/0/1/1", prompt: "rework" }],
+    );
+    // 已有新提交且回复 finished 但工作树仍脏，先 tidy 清理干净再 rework-end
+    assert.deepEqual(
+      run(fixing(0, "h2"), local([worked("rework/0/1/0", { kind: "finished" })], { clean: false, base: "ready" })),
+      [{ type: "send", session: "s1", key: "issue:1/1/rework/0/1/tidy/0", prompt: "tidy" }],
+    );
+    // 已有新提交但本机本次返工未启动过会话（转交/外部推送），直接结束返工
+    assert.deepEqual(appended(run(fixing(0, "h2"), local([]))), [{ type: "rework-end", result: "pushed" }]);
+    // 推了新提交却回复 declined：按有新提交重审，不跳过代码变更
+    assert.deepEqual(appended(run(fixing(0, "h2"), ended({ kind: "declined" }))), [{ type: "rework-end", result: "pushed" }]);
     assert.deepEqual(appended(run(fixing(0), ended({ kind: "declined" }))), [{ type: "rework-end", result: "declined" }]);
     assert.deepEqual(appended(run(fixing(0), ended({ kind: "finished" }))), [{ type: "rework-end", result: "updated" }]);
     assert.equal(stopReason(run(checking({ head: "h1", ci: "failed", labels: { "auto:pr": 12, "auto:fixing": 13 } }, { type: "rework", cause: "ci", head: "h1", feedback: [] }), ended({ kind: "finished" }))), "no_result");

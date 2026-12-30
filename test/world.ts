@@ -284,6 +284,34 @@ export class World {
       }
       case "append": {
         const e = a.entry;
+        if (e.type === "adopted") {
+          const round = Math.max(0, ...read.claims.map((c) => c.round));
+          const epoch = this.epochOf(read);
+          const dev = this.lastAttemptOutcome(m, ref, `${ref}/${round}/dev/${epoch}`);
+          if (dev !== undefined) {
+            this.check(dev.kind === "finished", `${m.id} ${ref} 开发会话未输出 finished（${dev.kind}）却被 adopted 放行`);
+            const ws = m.workspaces.get(ref);
+            this.check(!ws || ws.clean, `${m.id} ${ref} 工作树未清理干净却被 adopted 放行`);
+            const tidied = this.lastAttemptOutcome(m, ref, `${ref}/${round}/dev/${epoch}/tidy`);
+            this.check(tidied === undefined || tidied.kind === "finished" || tidied.kind === "declined", `${m.id} ${ref} 开发 tidy 未结案却被 adopted 放行`);
+          }
+        }
+        if (e.type === "rework-end") {
+          const round = Math.max(0, ...read.claims.map((c) => c.round));
+          const epoch = this.epochOf(read);
+          const n = this.reworkIndexOf(read);
+          const rw = this.lastAttemptOutcome(m, ref, `${ref}/${round}/rework/${epoch}/${n}`);
+          if (rw !== undefined) {
+            this.check(
+              rw.kind === "finished" || rw.kind === "declined",
+              `${m.id} ${ref} 返工会话未输出有效结果（${rw.kind}）却被 rework-end 放行`,
+            );
+            const ws = m.workspaces.get(ref);
+            this.check(!ws || ws.clean, `${m.id} ${ref} 工作树未清理干净却被 rework-end 放行`);
+            const tidied = this.lastAttemptOutcome(m, ref, `${ref}/${round}/rework/${epoch}/${n}/tidy`);
+            this.check(tidied === undefined || tidied.kind === "finished" || tidied.kind === "declined", `${m.id} ${ref} 返工 tidy 未结案却被 rework-end 放行`);
+          }
+        }
         task.journal.push({ ...e, round: Math.max(...task.claims.map((c) => c.round)) });
         this.count(e.type === "stop" ? `stop:${e.reason}` : e.type === "rework" ? `rework:${e.cause}` : e.type);
         if (e.type === "rework-end" && e.result === "updated") {
@@ -461,6 +489,33 @@ export class World {
     return n;
   }
 
+  /** 独立从只读任务快照计算当前 epoch（本轮 fresh 认领之后的 continue 次数） */
+  private epochOf(task: Task): number {
+    const start = task.claims.filter((c) => c.fresh).reduce((max, c) => Math.max(max, c.round), 0);
+    return task.journal.filter((e) => e.round >= start && e.type === "continue").length;
+  }
+
+  /** 独立计算当前 epoch 内的返工序号（1-based） */
+  private reworkIndexOf(task: Task): number {
+    const start = task.claims.filter((c) => c.fresh).reduce((max, c) => Math.max(max, c.round), 0);
+    const active = task.journal.filter((e) => e.round >= start);
+    const lastContinue = active.findLastIndex((e) => e.type === "continue");
+    return active.slice(lastContinue + 1).filter((e) => e.type === "rework").length;
+  }
+
+  /** 独立查询本机在指定任务步骤上的最后一次尝试结果 */
+  private lastAttemptOutcome(m: Machine, ref: string, base: string): Outcome | undefined {
+    let last: Outcome | undefined;
+    for (let n = 0; ; n++) {
+      const key = `${base}/${n}`;
+      const session = m.sessions.find((s) => s.ref === ref && s.turns.some((t) => t.key === key));
+      if (!session) return last;
+      const asked = session.turns.filter((t) => t.key === `${key}/ask` || t.key.startsWith(`${key}/ask/`));
+      const turn = asked.at(-1) ?? session.turns.find((t) => t.key === key)!;
+      last = turn.outcome ?? { kind: "crashed" };
+    }
+  }
+
   /** 认领或继续之后又关过，不管有没有重开 */
   private closedSinceClaim(task: Task): boolean {
     const continued = task.journal.findLast((e) => e.type === "continue");
@@ -499,19 +554,39 @@ export class World {
       this.count("quota");
       return;
     }
-    if (r < 0.12) return this.endSession(s, { kind: "crashed" });
     const ws = m.workspaces.get(s.ref);
+    const produce = () => {
+      if (task.pr?.state === "open") this.push(truth);
+      else if (task.issue?.open && key.includes("/dev/") && !key.includes("/tidy/")) {
+        task.pr = this.newPr(++this.ids, truth.dependsOn.length > 0);
+      }
+    };
+
+    if (r < 0.12) {
+      // 模拟半成品推送或建 PR 后崩溃，检验状态机绝不跳过 finished 校验
+      if (s.role === "writer" && !key.includes("/base/") && !key.includes("/tidy/") && m.online && this.rand() < 0.5) produce();
+      return this.endSession(s, { kind: "crashed" });
+    }
 
     if (s.role === "review") {
       if (r < 0.2) return this.endSession(s, { kind: "malformed" });
       if (r < 0.24 && ws) ws.clean = false;
       return this.endSession(s, { kind: "verdict", head: s.head!, pass: honest || this.rand() < 0.6 });
     }
-    if (key.includes("/base/")) {
+    if (key.includes("/base/") && !key.includes("/tidy/")) {
       if (ws && r > 0.3) ws.base = "ready";
+      if (!honest && ws && r < 0.2) ws.clean = false;
+      if (!honest && r < 0.17) return this.endSession(s, { kind: "malformed" });
+      if (!honest && r < 0.22) return this.endSession(s, { kind: "question" });
+      if (honest && ws) ws.clean = true;
       return this.endSession(s, { kind: "finished" });
     }
-    if (r < 0.17) return this.endSession(s, { kind: "malformed" });
+    if (r < 0.17) {
+      // 模拟已建 PR / 已推新提交但未输出 finished（如后台测试未结束或漏写 JSON）
+      if (!key.includes("/tidy/") && m.online && this.rand() < 0.6) produce();
+      if (key.includes("/tidy/") && ws && this.rand() < 0.5) ws.clean = true;
+      return this.endSession(s, { kind: "malformed" });
+    }
     if (r < 0.22) return this.endSession(s, { kind: "question" });
     if (r < 0.3) return this.endSession(s, { kind: "declined" });
     if (r < 0.36) return this.endSession(s, { kind: "finished" });
@@ -520,8 +595,7 @@ export class World {
       return this.endSession(s, { kind: "finished" });
     }
     if (ws) ws.clean = true;
-    if (task.pr?.state === "open") this.push(truth);
-    else if (task.issue?.open && key.includes("/dev/")) task.pr = this.newPr(++this.ids, truth.dependsOn.length > 0);
+    if (!key.includes("/tidy/")) produce();
     this.endSession(s, { kind: "finished" });
   }
 

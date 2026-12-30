@@ -80,6 +80,49 @@ const MUTANTS: Record<string, Core> = {
     const last = t.journal.at(-1);
     if (t.pr && last?.type === "rework" && last.cause === "ci") t.pr.ci = "passed";
   }),
+  开发没给finished就放行: {
+    ...core,
+    decide: (task, local, ctx) => {
+      if (!task.pr || stageOf(task) !== "developing") return core.decide(task, local, ctx);
+      return core.decide(
+        task,
+        {
+          ...local,
+          sessions: local.sessions.map((s) => ({
+            ...s,
+            turns: s.turns.map((t) =>
+              t.key.includes("/dev/") && !t.key.includes("/tidy/") && (t.outcome?.kind === "malformed" || t.outcome?.kind === "crashed")
+                ? { ...t, outcome: { kind: "finished" as const } }
+                : t,
+            ),
+          })),
+        },
+        ctx,
+      );
+    },
+  },
+  返工有新提交没给finished就放行: {
+    ...core,
+    decide: (task, local, ctx) => {
+      const last = task.journal.at(-1);
+      if (!task.pr || last?.type !== "rework" || task.pr.head === last.head) return core.decide(task, local, ctx);
+      return core.decide(
+        task,
+        {
+          ...local,
+          sessions: local.sessions.map((s) => ({
+            ...s,
+            turns: s.turns.map((t) =>
+              t.key.includes("/rework/") && !t.key.includes("/tidy/") && (t.outcome?.kind === "malformed" || t.outcome?.kind === "crashed")
+                ? { ...t, outcome: { kind: "finished" as const } }
+                : t,
+            ),
+          })),
+        },
+        ctx,
+      );
+    },
+  },
 };
 
 /** 次数上限很低时才容易走到 */

@@ -239,28 +239,45 @@ class Decision {
 
   private develop(): Action[] {
     const { task, pr, p } = this;
-    if (pr) {
-      const last = this.outcomeOf(`dev/${p.epoch}`);
-      if (last?.kind === "question") return [append({ type: "stop", reason: "needs_answer" })];
+    const devBase = `dev/${p.epoch}`;
+    const devTried = this.attempts(devBase);
+    // 无 Issue 的 PR，或转交/接手时已有 PR（本机当前轮次未启动过开发会话）直接接管
+    if (pr && (!task.issue || devTried.length === 0)) {
       if (pr.labels["auto:pr"] === undefined) return [{ type: "label", target: "pr", add: ["auto:pr"], remove: [] }];
       return [append({ type: "adopted" })];
     }
-    if (task.issue && this.local.workspace?.base !== "ready") {
-      if (this.local.workspace?.base !== "conflict") return [{ type: "prepare-base" }];
-      const merged = this.writer(`base/${p.epoch}`, "base", this.ctx.settings.dev, false);
-      if (Array.isArray(merged)) return merged;
-      return [append({ type: "stop", reason: "dependency_conflict" })];
+    if (task.issue) {
+      const baseKey = `base/${p.epoch}`;
+      const baseTried = this.attempts(baseKey);
+      const needBase = this.local.workspace?.base !== "ready";
+      if (needBase && this.local.workspace?.base !== "conflict") return [{ type: "prepare-base" }];
+      if (needBase || (baseTried.length > 0 && devTried.length === 0)) {
+        const merged = this.writer(baseKey, "base", this.ctx.settings.dev, false);
+        if (Array.isArray(merged)) return merged;
+        if (merged.kind !== "finished") return [append({ type: "stop", reason: "dependency_conflict" })];
+        const dirty = this.settleClean(baseKey);
+        if (dirty) return dirty;
+        if (needBase) return [append({ type: "stop", reason: "dependency_conflict" })];
+      }
     }
-    const result = this.writer(`dev/${p.epoch}`, "dev", this.ctx.settings.dev, true);
+    const result = this.writer(devBase, "dev", this.ctx.settings.dev, true);
     if (Array.isArray(result)) return result;
-    if (result.kind === "finished") return this.unpushed(`dev/${p.epoch}`) ?? [append({ type: "stop", reason: "no_result" })];
+    if (result.kind === "finished") {
+      const dirty = this.settleClean(devBase);
+      if (dirty) return dirty;
+      if (!pr) return [append({ type: "stop", reason: "no_result" })];
+      if (pr.labels["auto:pr"] === undefined) return [{ type: "label", target: "pr", add: ["auto:pr"], remove: [] }];
+      return [append({ type: "adopted" })];
+    }
     return [append({ type: "stop", reason: "needs_answer" })];
   }
 
   private fix(rework: Rework): Action[] {
     const key = `rework/${this.p.epoch}/${this.p.reworks.length}`;
     const pushed = this.pr!.head !== rework.head;
-    if (pushed && this.outcomeOf(key)?.kind !== "question") return [append({ type: "rework-end", result: "pushed" })];
+    const tried = this.attempts(key);
+    // 转交接手或外部已推送新提交（本机本次返工未启动过会话）时直接结束返工
+    if (pushed && tried.length === 0) return [append({ type: "rework-end", result: "pushed" })];
 
     // 只有审核不过才按表换人，其余都回最近改代码的会话
     const rows = this.ctx.settings.rework.rows;
@@ -268,21 +285,23 @@ class Decision {
     const agent = row?.session === "new" ? row.agent : this.ctx.settings.dev;
     const result = this.writer(key, "rework", agent, row?.session !== "new");
     if (Array.isArray(result)) return result;
-    if (result.kind === "declined") return this.unpushed(key) ?? [append({ type: "rework-end", result: "declined" })];
-    if (result.kind === "finished") {
-      const unpushed = this.unpushed(key);
-      if (unpushed) return unpushed;
-      if (rework.cause === "review" || rework.cause === "feedback") return [append({ type: "rework-end", result: "updated" })];
-      const resolved =
-        (rework.cause === "ci" && this.pr!.ci === "passed") ||
-        (rework.cause === "conflict" && this.pr!.mergeable === "clean");
-      return [append(resolved ? { type: "rework-end", result: "resolved" } : { type: "stop", reason: "no_result" })];
-    }
-    return [append({ type: "stop", reason: "needs_answer" })];
+    if (result.kind === "question") return [append({ type: "stop", reason: "needs_answer" })];
+
+    const dirty = this.settleClean(key);
+    if (dirty) return dirty;
+    if (pushed) return [append({ type: "rework-end", result: "pushed" })];
+    if (result.kind === "declined") return [append({ type: "rework-end", result: "declined" })];
+    if (rework.cause === "review" || rework.cause === "feedback") return [append({ type: "rework-end", result: "updated" })];
+    const resolved =
+      (rework.cause === "ci" && this.pr!.ci === "passed") ||
+      (rework.cause === "conflict" && this.pr!.mergeable === "clean");
+    return [append(resolved ? { type: "rework-end", result: "resolved" } : { type: "stop", reason: "no_result" })];
   }
 
   private check(pr: PullRequest): Action[] {
     const { settings, now } = this.ctx;
+    const tidying = this.settleTidy(`tidy/${this.p.epoch}/${pr.head}`, false);
+    if (tidying) return tidying;
     const collected = this.collectReviews(pr);
     if (collected) return collected;
 
@@ -361,7 +380,7 @@ class Decision {
     if (this.local.workspace?.clean === false) {
       const began = Math.min(...found.map((f) => f.session.startedAt));
       const othersWrote = this.sessions.some((s) => s.role === "writer" && s.lastActivityAt >= began);
-      if (othersWrote) return this.tidy(`tidy/${this.p.epoch}/${pr.head}`);
+      if (othersWrote) return this.tidy(`tidy/${this.p.epoch}/${pr.head}`, true) ?? [];
       return [{ type: "discard-reviews", sessions: found.map((f) => f.session.id) }];
     }
     const recheck = this.recheckOf(pr);
@@ -370,7 +389,7 @@ class Decision {
   }
 
   private review(missing: FlowSettings["reviewers"], pr: PullRequest): Action[] {
-    if (this.local.workspace?.clean === false) return this.tidy(`tidy/${this.p.epoch}/${pr.head}`);
+    if (this.local.workspace?.clean === false) return this.tidy(`tidy/${this.p.epoch}/${pr.head}`, true) ?? [];
     const actions: Action[] = [];
     for (const { id, fallback, ...agent } of this.ctx.settings.reviewInParallel ? missing : missing.slice(0, 1)) {
       const base = this.reviewKey(id, pr);
@@ -478,10 +497,6 @@ class Decision {
     return attempt.outcome.kind === "malformed" && attempt.asks < this.ctx.settings.asks;
   }
 
-  private outcomeOf(base: string): Outcome | undefined {
-    return this.attempts(base).at(-1)?.outcome;
-  }
-
   /** 派一件改代码的活。返回结果，或者为了得到结果现在要做的事。 */
   private writer(base: string, prompt: Prompt, agent: Agent, continueOriginal: boolean): Turned {
     const tried = this.attempts(base);
@@ -529,16 +544,36 @@ class Decision {
     return [{ type: "start", key: this.key(key), prompt, role, agent, ...extra }];
   }
 
-  private unpushed(base: string): Action[] | undefined {
-    return this.local.workspace?.clean === false ? this.tidy(`${base}/tidy`) : undefined;
+  private settleClean(base: string): Action[] | undefined {
+    return this.settleTidy(`${base}/tidy`, true);
   }
 
-  /** 工作树里有没提交或没推送的内容：让最近改代码的会话处理一次，程序不丢弃 */
-  private tidy(base: string): Action[] {
+  private settleTidy(base: string, requireClean: boolean): Action[] | undefined {
+    const dirty = this.local.workspace?.clean === false;
+    const tried = this.attempts(base);
+    if (!tried.length && !(requireClean && dirty)) return undefined;
+    return this.tidy(base, dirty);
+  }
+
+  /** 工作树里有没提交或没推送的内容：让最近改代码的会话处理并按输出协议结案，程序不丢弃 */
+  private tidy(base: string, dirty: boolean): Action[] | undefined {
     const writer = this.lastWriter();
     const tried = this.attempts(base);
     const last = tried.at(-1);
-    if (!writer || (last && last.outcome.kind !== "paused")) return [append({ type: "stop", reason: "unpushed" })];
+    if (last) {
+      if (last.outcome.kind === "question") return [append({ type: "stop", reason: "needs_answer" })];
+      if (last.outcome.kind === "finished" || last.outcome.kind === "declined") {
+        return dirty ? [append({ type: "stop", reason: "unpushed" })] : undefined;
+      }
+      if (this.needsAsk(last)) {
+        return [{ type: "send", session: last.session.id, key: last.nextAsk, prompt: "result" }];
+      }
+      const failures = tried.filter((a) => a.outcome.kind === "crashed" || a.outcome.kind === "malformed").length;
+      if (failures > this.ctx.settings.retries) {
+        return [append({ type: "stop", reason: dirty ? "unpushed" : last.outcome.kind === "malformed" ? "no_result" : "session_crashed" })];
+      }
+    }
+    if (!writer) return dirty ? [append({ type: "stop", reason: "unpushed" })] : undefined;
     const target = last?.outcome.kind === "paused" ? last.session.id : writer.id;
     return [{ type: "send", session: target, key: this.key(`${base}/${tried.length}`), prompt: "tidy" }];
   }
