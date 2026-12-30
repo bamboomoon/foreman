@@ -33,15 +33,22 @@ let team = {
   jobs: [{ id: "qa", name: "每日 QA", enabled: true, days: job.days, time: "03:00", timezone: job.timezone, skipUnchanged: true, prompt: "巡检 {{repo}}", timeoutMinutes: 60, issue: 21, since: 1, ...agent }],
 };
 let settings = { tool: "alma", notify: true, machine: { name: "一号机", total: 2, pause: "off", projects: [{ repo: "o/web", dir: "/code/web", issue: 9, jobs: true, triage: true, mode: "on" }] } };
+let worktrees = [
+  { id: "wt-done", repo: "o/web", kind: "task", ref: "issue:4", number: 4, title: "占位图", url: "https://github.com/o/web/issues/4", pr: { number: 14, url: "https://github.com/o/web/pull/14" }, branch: "auto/issue-4", dir: "/worktrees/auto-issue-4", stage: "done", stageLabel: "可以合并", hasRunningSession: false, running: false, beforeMergeable: false, uncommitted: false, unpushed: false, sessions: 1, inBoard: true },
+  { id: "wt-att", repo: "o/web", kind: "task", ref: "issue:1", number: 1, title: "优惠券叠加", url: "https://github.com/o/web/issues/1", branch: "auto/issue-1", dir: "/worktrees/auto-issue-1", stage: "attention", stageLabel: "等答复", hasRunningSession: false, running: false, beforeMergeable: true, uncommitted: false, unpushed: true, sessions: 1, inBoard: true },
+  { id: "wt-dirty", repo: "o/web", kind: "task", ref: "issue:9", number: 9, title: "本地未提交单", url: "https://github.com/o/web/issues/9", branch: "auto/issue-9", dir: "/worktrees/auto-issue-9", stage: "ended", stageLabel: "已结束", hasRunningSession: false, running: false, beforeMergeable: false, uncommitted: true, unpushed: false, sessions: 0, inBoard: false },
+  { id: "wt-run", repo: "o/web", kind: "task", ref: "issue:2", number: 2, title: "登录提示", url: "https://github.com/o/web/issues/2", pr: { number: 12, url: "https://github.com/o/web/pull/12" }, branch: "auto/issue-2", dir: "/worktrees/auto-issue-2", stage: "running", stageLabel: "检查中", hasRunningSession: true, running: true, beforeMergeable: true, uncommitted: false, unpushed: false, sessions: 2, inBoard: true },
+];
 let quotas = [{ account: "claude", until: now + 3_600_000 }];
 let revision = 1;
 let conflict = false;
 let window;
 
 const reads = {
-  state: () => ({ settings, hostname: "电脑", tool: { connected: true }, board: { readAt: now, used: 1, total: 2, projects: [{ repo: "o/web", pause: team.pause, used: 1 }], cards, jobs, quotas }, problems: [], log: [{ at: now, message: "记录一条" }] }),
+  state: () => ({ settings, hostname: "电脑", tool: { connected: true }, board: { readAt: now, used: 1, total: 2, projects: [{ repo: "o/web", pause: team.pause, used: 1 }], cards, jobs, quotas }, worktreeCount: worktrees.length, problems: [], log: [{ at: now, message: "记录一条" }] }),
   readTeam: () => ({ status: "ready", revision: String(revision), values: team }),
   models: () => [{ value: "claude", label: "Claude", state: "ready", modes: [], models: [{ value: "opus", label: "Opus", preferred: true, thinking: [{ value: "high", label: "high" }] }, { value: "sonnet", label: "Sonnet", preferred: false, thinking: [] }] }],
+  worktrees: () => worktrees,
   loginItem: () => undefined,
 };
 const writes = {
@@ -68,6 +75,10 @@ const writes = {
   clearQuota: (account) => {
     quotas = quotas.filter((q) => q.account !== account);
   },
+  removeWorktree: (id) => {
+    worktrees = worktrees.filter((w) => w.id !== id);
+  },
+  pickScript: () => 'sh "$FOREMAN_REPO_DIR/scripts/setup-worktree.sh"',
   command: (_repo, ref, cmd) => {
     if (cmd === "approve") {
       cards = cards.map((c) => (c.ref === ref ? { ...c, column: "queued", step: "等名额", commands: ["unqueue"], triage: undefined } : c));

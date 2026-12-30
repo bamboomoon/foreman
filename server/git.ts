@@ -33,6 +33,16 @@ export class Git {
     return (await this.git(["branch", "--show-current"])).stdout || undefined;
   }
 
+  /** 本地是否存在该分支 */
+  async hasBranch(branch: string): Promise<boolean> {
+    return (await this.git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], [1])).code === 0;
+  }
+
+  /** 确保本地存在指定分支；如果不存在则在 commit 处创建，已存在则不动 */
+  async ensureBranchAt(branch: string, commit: string): Promise<void> {
+    if (!(await this.hasBranch(branch))) await this.git(["branch", "--no-track", branch, commit]);
+  }
+
   /** 备好一个还没检出的本地分支。from 是起点，不给就用远端的同名分支。已有的只往前走，有自己的提交就不动。 */
   async ensureBranch(branch: string, from = `origin/${branch}`): Promise<void> {
     const { code, stdout } = await this.git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], [1]);
@@ -61,13 +71,23 @@ export class Git {
     return (await this.git(["merge-base", "--is-ancestor", ancestor, commit], [1, 128])).code === 0;
   }
 
-  /** 没有未提交、未推送的内容。pushed 是已知推送过的提交，远端分支删掉后靠它判断。 */
-  async isClean(branch: string, pushed?: string): Promise<boolean> {
-    if ((await this.git(["status", "--porcelain"])).stdout) return false;
+  /** 工作树里是否有未提交或未跟踪的改动 */
+  async hasUncommitted(): Promise<boolean> {
+    return (await this.git(["status", "--porcelain"])).stdout !== "";
+  }
+
+  /** 当前分支是否有尚未推送到远端的提交。pushed 是已知推送过的提交，远端分支删掉后靠它判断。 */
+  async hasUnpushed(branch: string, pushed?: string): Promise<boolean> {
     // 远端分支被强推过时，推送过的旧提交还在引用日志里
     const seen = (await this.git(["log", "-g", "--format=%H", `refs/remotes/origin/${branch}`, "--"], [128])).stdout.split("\n").filter(Boolean);
     if (pushed && (await this.git(["cat-file", "-e", `${pushed}^{commit}`], [1, 128])).code === 0) seen.push(pushed);
-    return (await this.git(["rev-list", "--max-count=1", "HEAD", "--not", "--remotes=origin", ...seen])).stdout === "";
+    return (await this.git(["rev-list", "--max-count=1", "HEAD", "--not", "--remotes=origin", ...seen])).stdout !== "";
+  }
+
+  /** 没有未提交、未推送的内容。pushed 是已知推送过的提交，远端分支删掉后靠它判断。 */
+  async isClean(branch: string, pushed?: string): Promise<boolean> {
+    if (await this.hasUncommitted()) return false;
+    return !(await this.hasUnpushed(branch, pushed));
   }
 
   /** 停到远端分支的最新提交；本地有自己的内容时不动 */

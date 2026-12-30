@@ -2,10 +2,12 @@ import { ActionIcon, Alert, Badge, Button, Center, Collapse, Group as Row, Menu,
 import { IconAlertTriangle, IconBrandGithub, IconCheck, IconChevronRight, IconCode, IconDots, IconExternalLink, IconFlag, IconGitMerge, IconInfoCircle, IconLoader2, IconMessageQuestion, IconPlayerPause, IconPlayerPlay, IconRotateClockwise, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import { STAGES, type Card, type Command, type TicketEvent } from "../shared/board.ts";
+import type { WorktreeItem } from "../shared/desktop.ts";
 import { whenText } from "../shared/format.ts";
 import { api, openSession, openUrl, useAction } from "./api.ts";
 import { ACTIONS, bugBadgeOf } from "./model.ts";
 import { InfoTip, Panel, Setting } from "./parts.tsx";
+import { RemoveWorktreeModal } from "./Worktrees.tsx";
 
 const LOOK: Record<TicketEvent["kind"], { icon: typeof IconCheck; color: string }> = {
   claim: { icon: IconPlayerPlay, color: "gray" },
@@ -21,9 +23,10 @@ const LOOK: Record<TicketEvent["kind"], { icon: typeof IconCheck; color: string 
 
 export function TicketDetail({ card, tool, total, reload }: { card: Card | undefined; tool: string; total: number | undefined; reload(): Promise<void> }) {
   const [asking, setAsking] = useState<Command>();
+  const [removingWorktree, setRemovingWorktree] = useState<WorktreeItem>();
   const { busy, run } = useAction();
   if (!card) return <main className="page"><div className="drag" /><Center flex={1}><Text size="sm" c="dimmed">选择一张单子</Text></Center></main>;
-  const { repo, ref, column, stages, events, pr, machine, hints, plan, writers, paused, quota, triage, bug } = card;
+  const { repo, ref, column, stages, events, pr, machine, hints, plan, writers, paused, quota, triage, bug, workspaceId } = card;
   const badge = bugBadgeOf(bug);
   const at = stages.findIndex((s) => s.state !== "done");
   const send = (command: Command) => run(async () => { await api.command(repo, ref, command); await reload(); }, "已经执行");
@@ -33,6 +36,22 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
   const resumeQuota = (id: string) => run(async () => { await api.resumeQuota(repo, ref, id); await reload(); }, "已发送继续，会话续跑中");
   // 待处理时，“继续”在答复框里；分诊卡片的主操作也在正文区展示
   const menu = card.commands.filter((c) => (c !== "continue" || column === "done") && !(isTriageCard && ["approve", "skip", "retriage"].includes(c)));
+  const canManageWorktree = workspaceId !== undefined && plan === undefined;
+  const requestRemoveWorktree = () =>
+    void run(async () => {
+      const all = await api.worktrees();
+      const target = all.find((w) => w.id === workspaceId);
+      if (!target) throw new Error("找不到这个工作区，可能已经被删除");
+      if (target.running) throw new Error("该工作区正在运行中，不能删除；如需清理请先暂停或停手");
+      if (target.uncommitted) throw new Error("该工作区有未提交改动，为避免丢失代码不能删除");
+      setRemovingWorktree(target);
+    });
+  const confirmRemoveWorktree = (item: WorktreeItem) =>
+    void run(async () => {
+      await api.removeWorktree(item.id);
+      setRemovingWorktree(undefined);
+      await reload();
+    }, `已删除工作区（已保留分支 ${item.branch}）`);
   const session = (events.find((e) => e.kind === "running") ?? events.find((e) => e.session))?.session;
   const queueHint = card.step.includes("等名额")
     ? `${total === undefined ? "" : `本机并发上限 ${total} 张，`}有空位会自动开始`
@@ -78,7 +97,7 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
             <Tooltip label={pr ? `在 GitHub 查看 PR #${pr.number}` : "在 GitHub 查看 Issue"}>
               <ActionIcon variant="default" size={30} aria-label="在 GitHub 查看" onClick={() => openUrl(pr?.url ?? card.url)}><IconBrandGithub size={16} /></ActionIcon>
             </Tooltip>
-            {menu.length ? (
+            {menu.length || canManageWorktree ? (
               <Menu position="bottom-end" withinPortal>
                 <Menu.Target>
                   <Tooltip label="更多操作">
@@ -91,6 +110,11 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
                       {ACTIONS[c].label}
                     </Menu.Item>
                   ))}
+                  {canManageWorktree ? (
+                    <Menu.Item color="red" disabled={column === "working" && !paused} onClick={requestRemoveWorktree}>
+                      删除工作区（保留分支）
+                    </Menu.Item>
+                  ) : null}
                 </Menu.Dropdown>
               </Menu>
             ) : null}
@@ -214,6 +238,7 @@ export function TicketDetail({ card, tool, total, reload }: { card: Card | undef
           <Button color={asking && ACTIONS[asking].danger ? "red" : "indigo"} onClick={() => { if (asking) void send(asking); setAsking(undefined); }}>{asking ? ACTIONS[asking].label : ""}</Button>
         </Row>
       </Modal>
+      <RemoveWorktreeModal item={removingWorktree} busy={busy} onClose={() => setRemovingWorktree(undefined)} onConfirm={confirmRemoveWorktree} />
     </main>
   );
 }

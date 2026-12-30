@@ -138,6 +138,10 @@ const project = z.object({
   jobs: z.boolean().default(true),
   /** 参不参与 Bug 自动分诊 */
   triage: z.boolean().default(true),
+  /** 新建 worktree 成功后在工作树根目录执行的脚本（失败不影响主流程） */
+  postCreateScript: z.string().optional(),
+  /** worktree 创建后脚本超时（分钟），不填默认 5 分钟 */
+  postCreateTimeoutMinutes: z.number("要填数字").positive("要大于 0").optional(),
   /** off：不管这个项目；dry：只记录打算做什么；on：启用 */
   mode: z.enum(["off", "dry", "on"]).default("off"),
 });

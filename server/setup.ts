@@ -40,13 +40,22 @@ function agentOf({ model, thinking, mode }: AgentChoice): Agent {
   return { model, account: model.split("/")[0]!, ...(thinking && { thinking }), ...(mode && { mode }) };
 }
 
+export interface SessionProjectOptions {
+  repo: string;
+  trunk: string;
+  dir: string;
+  postCreateScript?: string;
+  postCreateTimeoutMs?: number;
+  log?: (message: string) => void;
+}
+
 export interface LoaderOptions {
   machineId: string;
   hostname: string;
   teams: TeamStore;
   log(message: string): void;
   forge?: (repo: string, trunk: string) => Forge;
-  sessions: (project: { repo: string; trunk: string; dir: string }) => Sessions;
+  sessions: (project: SessionProjectOptions) => Sessions;
 }
 
 export const sessionsOn = (tool: Tool, records: Records): LoaderOptions["sessions"] => (project) => new LocalSessions(tool, records, project);
@@ -82,7 +91,7 @@ export class Loader {
       const { team, problem } = await this.team(entry);
       if (problem) this.report(repo, `团队设置读不出来，${team ? "沿用上次有效的" : "先不处理这个项目"}：${problem}`);
       if (!team) return undefined;
-      const parts = this.partsFor(repo, team.trunk, dir);
+      const parts = this.partsFor(repo, team.trunk, dir, entry.postCreateScript, entry.postCreateTimeoutMinutes);
       if (entry.mode === "on" && !parts.prepared) {
         await parts.forge.prepare();
         parts.prepared = true;
@@ -145,11 +154,23 @@ export class Loader {
     return this.o.forge?.(repo, trunk) ?? new GitHub(repo, trunk);
   }
 
-  private partsFor(repo: string, trunk: string, dir: string) {
-    const key = JSON.stringify([trunk, dir]);
+  private partsFor(repo: string, trunk: string, dir: string, postCreateScript?: string, postCreateTimeoutMinutes?: number) {
+    const key = JSON.stringify([trunk, dir, postCreateScript ?? "", postCreateTimeoutMinutes ?? ""]);
     const known = this.parts.get(repo);
     if (known?.key === key) return known;
-    const parts = { key, forge: this.connect(repo, trunk), sessions: this.o.sessions({ repo, trunk, dir }), prepared: false };
+    const parts = {
+      key,
+      forge: this.connect(repo, trunk),
+      sessions: this.o.sessions({
+        repo,
+        trunk,
+        dir,
+        log: this.o.log,
+        ...(postCreateScript !== undefined && { postCreateScript }),
+        ...(postCreateTimeoutMinutes !== undefined && { postCreateTimeoutMs: postCreateTimeoutMinutes * MINUTE }),
+      }),
+      prepared: false,
+    };
     this.parts.set(repo, parts);
     return parts;
   }

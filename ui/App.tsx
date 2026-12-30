@@ -13,8 +13,9 @@ import { Settings } from "./Settings.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TicketDetail } from "./TicketDetail.tsx";
 import { TicketList } from "./TicketList.tsx";
+import { Worktrees } from "./Worktrees.tsx";
 
-export type View = { at: "tickets"; group?: Column } | { at: "project"; repo: string } | { at: "jobs" } | { at: "settings" };
+export type View = { at: "tickets"; group?: Column } | { at: "project"; repo: string } | { at: "jobs" } | { at: "worktrees" } | { at: "settings" };
 
 export function App() {
   const { state, reload } = useDesktop();
@@ -64,6 +65,7 @@ export function App() {
       {view.at === "settings" ? <Settings state={state} reload={reload} openProject={(repo) => go({ at: "project", repo })} addProject={addProject} adding={busy} />
         : project ? <FlowSettings key={project.repo} project={project} state={state} reload={reload} setDirty={setDirty} />
         : view.at === "jobs" ? <Jobs jobs={board.jobs} reload={reload} openProject={(repo) => go({ at: "project", repo })} />
+        : view.at === "worktrees" ? <Worktrees state={state} reload={reload} openTicket={(repo, ref) => show(idOf({ repo, ref }))} />
         : !projects.length ? (
           <main className="page"><Center h="100%"><Stack align="center" maw={340} gap={10} className="panel panel-pad">
             <img src={appIcon} alt="Foreman" width={52} height={52} />

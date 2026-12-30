@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Snapshot } from "../server/forge/forge.ts";
 import type { Agent } from "../server/model.ts";
 import { Records } from "../server/records.ts";
+import { formatPickedScript } from "../server/sessions/hook.ts";
 import { LocalSessions } from "../server/sessions/local.ts";
 import type { Launch, RunMark } from "../server/sessions/sessions.ts";
 import type { Entry } from "../server/sessions/transcript.ts";
@@ -355,5 +356,73 @@ describe("本机会话", () => {
     const [found3] = await s.runs();
     await s.settleRun(found3!);
     assert.equal(tool.open_.length, 1);
+  });
+
+  it("worktree 创建后脚本在新建 worktree 中执行一次，且失败或超时均不影响主流程", async () => {
+    const scriptLogs: string[] = [];
+    const markerFile = join(root, "hook-runs.log");
+    const okScript = `node -e 'const fs=require("fs"); fs.appendFileSync(${JSON.stringify(markerFile)}, JSON.stringify({cwd:process.cwd(),wt:process.env.FOREMAN_WORKTREE_DIR,repo:process.env.FOREMAN_REPO_DIR,branch:process.env.FOREMAN_BRANCH,project:process.env.FOREMAN_REPO,ref:process.env.FOREMAN_REF})+"\\n")'`;
+    const s = new LocalSessions(tool, new Records(dataDir(), (m) => scriptLogs.push(m)), {
+      repo: "o/r",
+      trunk: "main",
+      dir: repo,
+      postCreateScript: okScript,
+      log: (m) => scriptLogs.push(m),
+    });
+    await s.refresh();
+    // 1. 开发单新建 worktree 时执行一次，复用已有 worktree 不重复执行
+    await s.prepareBase(snapshot());
+    await s.start(snapshot(), dev());
+    // 2. 定时任务新建 worktree 时也执行
+    await s.startRun({ job: "qa", name: "每日 QA", issue: 5, slot: 1000, head: "h", timeout: 1 }, "auto/qa-hook", { agent: AGENT, title: "QA", text: "查" });
+    // 3. Bug 分诊新建 worktree 时也执行
+    await s.startTriage({ issue: 9, title: "报错", triggerAt: 2000, head: "h", timeout: 1 }, "auto/triage-9", { key: "triage:9/2000/0", agent: AGENT, title: "分诊", text: "查" });
+
+    const lines = readFileSync(markerFile, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, string>);
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0]!["branch"], "auto/issue-1");
+    assert.equal(lines[0]!["ref"], "issue:1");
+    assert.equal(lines[0]!["project"], "o/r");
+    assert.equal(lines[0]!["repo"], repo);
+    assert.ok(lines[0]!["cwd"]!.endsWith(tool.open_[0]!.dir) || lines[0]!["wt"] === tool.open_[0]!.dir);
+    assert.equal(lines[1]!["branch"], "auto/qa-hook");
+    assert.equal(lines[2]!["branch"], "auto/triage-9");
+
+    // 4. 脚本返回非 0 退出码：不抛错，不影响后续启动会话，且记录日志
+    const failLogs: string[] = [];
+    const sFail = new LocalSessions(tool, new Records(dataDir(), (m) => failLogs.push(m)), {
+      repo: "o/r",
+      trunk: "main",
+      dir: repo,
+      postCreateScript: `node -e 'console.error("setup boom"); process.exit(2)'`,
+      log: (m) => failLogs.push(m),
+    });
+    await sFail.prepareBase(snapshot(2));
+    await sFail.start(snapshot(2), dev("issue:2/1/dev/0/0"));
+    assert.ok(failLogs.some((m) => m.includes("执行失败（不影响主流程") && m.includes("setup boom")));
+
+    // 5. 脚本超时：自动终止且不阻塞主流程
+    const timeoutLogs: string[] = [];
+    const sTimeout = new LocalSessions(tool, new Records(dataDir(), (m) => timeoutLogs.push(m)), {
+      repo: "o/r",
+      trunk: "main",
+      dir: repo,
+      postCreateScript: `node -e 'setTimeout(() => {}, 10000)'`,
+      postCreateTimeoutMs: 250,
+      log: (m) => timeoutLogs.push(m),
+    });
+    await sTimeout.prepareBase(snapshot(3));
+    await sTimeout.start(snapshot(3), dev("issue:3/1/dev/0/0"));
+    assert.ok(timeoutLogs.some((m) => m.includes("超时")));
+  });
+
+  it("formatPickedScript 正确生成项目内/外脚本与跨平台执行命令", () => {
+    assert.equal(formatPickedScript("/code/web/scripts/setup.sh", "/code/web", { platform: "darwin", executable: true }), '"$FOREMAN_REPO_DIR/scripts/setup.sh"');
+    assert.equal(formatPickedScript("/code/web/scripts/setup.sh", "/code/web", { platform: "darwin", executable: false }), 'sh "$FOREMAN_REPO_DIR/scripts/setup.sh"');
+    assert.equal(formatPickedScript("/code/web/scripts/init.mjs", "/code/web", { platform: "darwin", executable: false }), 'node "$FOREMAN_REPO_DIR/scripts/init.mjs"');
+    assert.equal(formatPickedScript("/code/web/my scripts/a$b.py", "/code/web", { platform: "darwin", executable: false }), 'python3 "$FOREMAN_REPO_DIR/my scripts/a\\$b.py"');
+    assert.equal(formatPickedScript("/Users/me/shared/init.sh", "/code/web", { platform: "darwin", executable: false }), 'sh "/Users/me/shared/init.sh"');
+    assert.equal(formatPickedScript("C:\\code\\web\\scripts\\setup.ps1", "C:\\code\\web", { platform: "win32" }), 'powershell -ExecutionPolicy Bypass -File "%FOREMAN_REPO_DIR%\\scripts\\setup.ps1"');
+    assert.equal(formatPickedScript("C:\\code\\web\\scripts\\setup.bat", "C:\\code\\web", { platform: "win32" }), '"%FOREMAN_REPO_DIR%\\scripts\\setup.bat"');
   });
 });

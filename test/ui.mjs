@@ -160,6 +160,41 @@ try {
     await click("打开会话");
     assert.deepEqual([calls("runJob"), calls("openWorkspace")], [[["o/web", "qa"]], [["p1"]]]);
   });
+  await step("工作区管理：运行中与未提交禁删，未到可合并提示后可删，可合并直接删", async () => {
+    await click("工作区", "nav button");
+    await see("auto/issue-4");
+    await see("auto/issue-1");
+    await see("auto/issue-2");
+    await see("auto/issue-9");
+    assert.equal(await ev(`document.querySelector('[aria-label="删除工作区 auto/issue-2"]').disabled`), true);
+    assert.equal(await ev(`document.querySelector('[aria-label="删除工作区 auto/issue-9"]').disabled`), true);
+    assert.equal(await ev(`document.querySelector('[aria-label="删除工作区 auto/issue-1"]').disabled`), false);
+    assert.equal(await ev(`document.querySelector('[aria-label="删除工作区 auto/issue-4"]').disabled`), false);
+    // 未到可合并阶段：先提示再删除
+    await click("删除工作区 auto/issue-1");
+    await see("单子尚未到可合并阶段");
+    await see("本地分支 auto/issue-1 会完整保留");
+    await click("确认删除（保留分支）", "[role=dialog] button");
+    await see("已删除工作区（已保留分支 auto/issue-1）");
+    assert.deepEqual(calls("removeWorktree").at(-1), ["wt-att"]);
+    // 可合并阶段：确认删除
+    await click("删除工作区 auto/issue-4");
+    await click("确认删除（保留分支）", "[role=dialog] button");
+    await see("已删除工作区（已保留分支 auto/issue-4）");
+    assert.deepEqual(calls("removeWorktree").at(-1), ["wt-done"]);
+  });
+  await step("项目本机配置 Worktree 创建后脚本（支持 UI 选择与手动录入）并保存", async () => {
+    await click("web", "nav button");
+    await click("本机", "[role=tab]");
+    await click("选择脚本");
+    await until(`document.querySelector('[aria-label="Worktree 创建后执行脚本"]').value === 'sh "$FOREMAN_REPO_DIR/scripts/setup-worktree.sh"'`, "没填入选择的脚本");
+    assert.deepEqual(calls("pickScript").at(-1), ["o/web"]);
+    await fill("Worktree 创建后执行脚本", 'cp "$FOREMAN_REPO_DIR/.env" .env\nnpm ci');
+    await click("保存脚本");
+    await see("已保存工作树创建后脚本");
+    const savedProject = calls("saveSettings").at(-1)[0].machine.projects[0];
+    assert.equal(savedProject.postCreateScript, 'cp "$FOREMAN_REPO_DIR/.env" .env\nnpm ci');
+  });
   await step("本机没有的模型标出来，并可配置审核者备用模型与备用提示词", async () => {
     await click("web", "nav button");
     await click("审核", "[role=tab]");
@@ -209,6 +244,7 @@ try {
     await see("要填名字");
     await fill("任务名字", "清理");
     await fill("几点", "04:30");
+    await fill("做什么", "清理无用临时文件");
     await ev(`[...document.querySelectorAll("input[type=checkbox]")].find((i) => i.value === "0").click()`);
     await click("保存");
     await until(`document.body.innerText.includes("记录在") || document.body.innerText.includes("全部任务")`, "页面没回来");

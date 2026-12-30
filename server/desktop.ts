@@ -1,18 +1,21 @@
 /** 客户端的后台：读设置、连编程工具、定时调度，给界面提供数据和操作。不依赖 Electron。 */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
-import { desktopSchema, type Api, type DesktopSettings, type DesktopState } from "../shared/desktop.ts";
+import { desktopSchema, type Api, type DesktopSettings, type DesktopState, type WorktreeItem, type WorktreeStage } from "../shared/desktop.ts";
 import { firstError, type ProjectEntry, type Team } from "../shared/settings.ts";
 import { createSettingsIssue, inspect } from "./admin.ts";
 import { Engine } from "./engine.ts";
 import type { Forge } from "./forge/forge.ts";
+import { Git } from "./git.ts";
+import type { PlaceRecord } from "./records.ts";
 import { Records } from "./records.ts";
 import { Loader, sessionsOn } from "./setup.ts";
 import { TeamStore } from "./team.ts";
+import { normalizePath } from "./tools/alma-worktrees.ts";
 import { connect } from "./tools/connect.ts";
-import type { Tool } from "./tools/tool.ts";
+import type { Place, Tool } from "./tools/tool.ts";
 
 const LOG_LINES = 200;
 
@@ -27,7 +30,7 @@ export interface DesktopOptions {
   forge?: (repo: string, trunk: string) => Forge;
 }
 
-type Handlers = Omit<Api, "pickFolder" | "openExternal" | "openSession" | "openWorkspace" | "loginItem" | "setLoginItem">;
+type Handlers = Omit<Api, "pickFolder" | "pickScript" | "openExternal" | "openSession" | "openWorkspace" | "openFolder" | "loginItem" | "setLoginItem">;
 
 export class Desktop implements Handlers {
   private readonly o: DesktopOptions;
@@ -44,6 +47,9 @@ export class Desktop implements Handlers {
   private toolError: string | undefined;
   private timers: NodeJS.Timeout[] = [];
   private runningBefore = new Set<string>();
+  private livePlaceIds: Set<string> | undefined;
+  private mutating = 0;
+  private worktreeOp: Promise<void> = Promise.resolve();
   private stopped = false;
 
   constructor(options: DesktopOptions) {
@@ -87,11 +93,12 @@ export class Desktop implements Handlers {
   // ---- 调度 ----
 
   async tick(): Promise<void> {
-    if (this.stopped || this.broken) return;
+    if (this.stopped || this.broken || this.mutating > 0) return;
     try {
       const tool = await this.tool();
       // 连不上就原地等，不认领，也不算失败
-      await tool.places();
+      const places = await tool.places();
+      this.livePlaceIds = new Set(places.map((p) => p.id));
       this.toolError = undefined;
     } catch (error) {
       await this.disconnected(error);
@@ -103,6 +110,9 @@ export class Desktop implements Handlers {
       } catch (error) {
         this.log(`出错：${messageOf(error)}`);
       }
+    }
+    if (this.link) {
+      await this.link.tool.places().then((places) => { this.livePlaceIds = new Set(places.map((p) => p.id)); }).catch(() => {});
     }
     this.o.changed?.();
   }
@@ -136,12 +146,16 @@ export class Desktop implements Handlers {
   /** Foreman 建的、现在还在的工作区 */
   private async ownPlaces(tool: Tool): Promise<string[]> {
     const own = new Set(this.records.data.places.map((p) => p.id));
-    return own.size ? (await tool.places()).map((p) => p.id).filter((id) => own.has(id)) : [];
+    if (!own.size) return [];
+    const places = await tool.places();
+    this.livePlaceIds = new Set(places.map((p) => p.id));
+    return places.map((p) => p.id).filter((id) => own.has(id));
   }
 
   private async unlink(): Promise<void> {
     const { link } = this;
     this.link = undefined;
+    this.livePlaceIds = undefined;
     this.loader.forget();
     await link?.close().catch(() => {});
   }
@@ -274,18 +288,235 @@ export class Desktop implements Handlers {
   // ---- 界面 ----
 
   async state(): Promise<DesktopState> {
+    const worktreeCount = this.records.data.places.filter(
+      (p) => p.id !== undefined && (this.livePlaceIds === undefined || this.livePlaceIds.has(p.id)),
+    ).length;
     return {
       settings: this.settings,
       ...(this.broken && { broken: this.broken }),
       hostname: hostname(),
       tool: { connected: this.link !== undefined && this.toolError === undefined, ...(this.toolError !== undefined && { error: this.toolError }) },
       board: this.engine.board(),
+      worktreeCount,
       problems: [...this.loader.problems].map(([repo, message]) => ({ repo, message })),
       log: this.recent.toReversed(),
     };
   }
 
   models: Api["models"] = async () => (await this.tool()).models();
+
+  worktrees: Api["worktrees"] = async () => {
+    const tool = await this.tool();
+    const places = await tool.places();
+    this.livePlaceIds = new Set(places.map((p) => p.id));
+    const byId = new Map(places.map((p) => [p.id, p]));
+    const board = this.engine.board();
+    const boardKeys = new Set(board.cards.map((c) => `${c.repo}/${c.ref}`));
+    const entries = this.records.data.places.flatMap((record) => {
+      const place = record.id ? byId.get(record.id) : undefined;
+      return place ? [{ record, place }] : [];
+    });
+    const items = await Promise.all(entries.map(({ record, place }) => this.describeWorktree(tool, record, place, boardKeys)));
+    return items.sort(compareWorktrees);
+  };
+
+  removeWorktree: Api["removeWorktree"] = async (placeId) => {
+    const run = this.worktreeOp.catch(() => {}).then(async () => {
+      this.mutating++;
+      try {
+        await this.engine.idle();
+        const tool = await this.tool();
+        const places = await tool.places();
+        this.livePlaceIds = new Set(places.map((p) => p.id));
+        const place = places.find((p) => p.id === placeId);
+        const record = this.records.data.places.find((r) => r.id === placeId);
+        if (!place || !record) throw new Error("找不到这个工作区，可能已经被删除");
+
+        const boardKeys = new Set(this.engine.board().cards.map((c) => `${c.repo}/${c.ref}`));
+        const sessions = await tool.sessions(place.id);
+        if (sessions.some((s) => s.running)) throw new Error("该工作区有正在运行的会话，不能删除");
+        const item = await this.describeWorktree(tool, record, place, boardKeys);
+        if (item.running) throw new Error("该工作区正在运行中，不能删除；如需清理请先在单子详情页暂停或停手");
+        if (existsSync(place.dir) && (await new Git(place.dir).hasUncommitted())) {
+          throw new Error("该工作区有未提交或未跟踪的改动，为避免丢失代码不能删除，请先提交或清理");
+        }
+
+        const head = existsSync(place.dir) ? await new Git(place.dir).head().catch(() => undefined) : undefined;
+        await tool.archive(place.id);
+
+        // 兜底确保本地分支一定保留，不因工具归档实现差异被删除
+        const project = this.settings.machine.projects.find((p) => p.repo === record.project);
+        if (project && head && existsSync(project.dir)) {
+          await new Git(project.dir).ensureBranchAt(record.branch, head).catch((error) => {
+            this.log(`${record.project} ${record.branch} 核验保留分支时出错：${messageOf(error)}`);
+          });
+        }
+
+        const prefix = sentPrefixOf(record);
+        this.records.forget(record, sessions.map((s) => s.id), prefix, { keepPaused: item.stage !== "ended" });
+        this.livePlaceIds.delete(place.id);
+        this.log(`已删除工作区 ${record.project} ${record.branch}（已保留分支）`);
+        this.o.changed?.();
+      } finally {
+        this.mutating--;
+        void this.tick();
+      }
+    });
+    this.worktreeOp = run;
+    await run;
+  };
+
+  /** 读取项目本地目录（供主进程文件选择器默认定位使用） */
+  projectDir(repo: string): string {
+    return this.entry(repo).dir;
+  }
+
+  /** 校验待打开目录属于本机已知项目或 Foreman 管理的 worktree，防止打开任意路径 */
+  async isKnownFolder(dir: string): Promise<boolean> {
+    const target = normalizePath(dir);
+    if (!target) return false;
+    if (this.settings.machine.projects.some((p) => normalizePath(p.dir) === target)) return true;
+    if (!this.link) return false;
+    const own = new Set(this.records.data.places.map((p) => p.id));
+    const places = await this.link.tool.places().catch(() => []);
+    return places.some((p) => own.has(p.id) && normalizePath(p.dir) === target);
+  }
+
+  private async describeWorktree(tool: Tool, record: PlaceRecord, place: Place, boardKeys: Set<string>): Promise<WorktreeItem> {
+    const sessions = await tool.sessions(place.id).catch(() => []);
+    const hasRunningSession = sessions.some((s) => s.running);
+    const project = this.settings.machine.projects.find((p) => p.repo === record.project);
+    let pushedHead: string | undefined;
+
+    let kind: WorktreeItem["kind"] = "task";
+    let title = record.branch;
+    let number: number | undefined;
+    let url: string | undefined;
+    let pr: WorktreeItem["pr"];
+    let stage: WorktreeStage = "unknown";
+    let stageLabel = "未读到状态";
+    let running = hasRunningSession;
+    let beforeMergeable = true;
+    let inBoard = false;
+
+    if (record.ref) {
+      kind = "task";
+      number = Number(record.ref.split(":")[1]);
+      const meta = this.engine.taskMeta(record.project, record.ref);
+      inBoard = boardKeys.has(`${record.project}/${record.ref}`);
+      title = meta?.title ?? `${record.ref.startsWith("pr:") ? "PR " : ""}#${number}`;
+      url = meta?.url;
+      if (meta?.pr) {
+        pr = { number: meta.pr.number, url: meta.pr.url };
+        pushedHead = meta.pr.head;
+      }
+      if (!meta) {
+        stage = "unknown";
+        stageLabel = project?.mode === "off" ? "项目已停用" : "未读到状态";
+        running = hasRunningSession;
+        beforeMergeable = true;
+      } else if (meta.stage === "developing" || meta.stage === "checking" || meta.stage === "fixing") {
+        if (meta.paused) {
+          stage = "paused";
+          stageLabel = "已暂停";
+          running = hasRunningSession;
+        } else {
+          stage = "running";
+          stageLabel = meta.stage === "developing" ? "开发中" : meta.stage === "checking" ? "检查中" : "修改中";
+          running = true;
+        }
+        beforeMergeable = true;
+      } else if (meta.stage === "blocked" || meta.stage === "failed") {
+        stage = "attention";
+        stageLabel = meta.stage === "blocked" ? "等答复" : "失败";
+        running = hasRunningSession;
+        beforeMergeable = true;
+      } else if (meta.stage === "unclaimed") {
+        stage = "queued";
+        stageLabel = "排队中";
+        running = hasRunningSession;
+        beforeMergeable = true;
+      } else if (meta.stage === "done") {
+        stage = "done";
+        stageLabel = "可以合并";
+        running = hasRunningSession;
+        beforeMergeable = false;
+      } else if (meta.stage === "ended") {
+        stage = "ended";
+        stageLabel = "已结束";
+        running = hasRunningSession;
+        beforeMergeable = false;
+      } else {
+        stage = "off";
+        stageLabel = "已停手";
+        running = hasRunningSession;
+        beforeMergeable = true;
+      }
+    } else if (record.run) {
+      kind = "job";
+      number = record.run.issue;
+      title = record.run.name;
+      stage = "running";
+      stageLabel = "定时任务运行中";
+      running = true;
+      beforeMergeable = true;
+    } else if (record.failedRun) {
+      kind = "job";
+      title = this.engine.jobName(record.project, record.failedRun.job) ?? record.failedRun.job;
+      stage = "failed_kept";
+      stageLabel = "定时任务失败保留";
+      running = hasRunningSession;
+      beforeMergeable = false;
+    } else if (record.triage) {
+      kind = "triage";
+      number = record.triage.issue;
+      title = record.triage.title;
+      stage = "running";
+      stageLabel = "Bug 分诊中";
+      running = true;
+      beforeMergeable = true;
+    } else if (record.failedTriage) {
+      kind = "triage";
+      number = record.failedTriage.issue;
+      title = `#${record.failedTriage.issue} Bug 分诊`;
+      stage = "failed_kept";
+      stageLabel = "分诊失败保留";
+      running = hasRunningSession;
+      beforeMergeable = false;
+    }
+
+    let uncommitted = false;
+    let unpushed = false;
+    if (existsSync(place.dir)) {
+      const git = new Git(place.dir);
+      [uncommitted, unpushed] = await Promise.all([
+        git.hasUncommitted().catch(() => false),
+        git.hasUnpushed(record.branch, pushedHead).catch(() => false),
+      ]);
+    }
+
+    return {
+      id: place.id,
+      repo: record.project,
+      kind,
+      ...(record.ref !== undefined && { ref: record.ref }),
+      ...(number !== undefined && Number.isFinite(number) && { number }),
+      title,
+      ...(url !== undefined && { url }),
+      ...(pr !== undefined && { pr }),
+      branch: record.branch,
+      dir: place.dir,
+      stage,
+      stageLabel,
+      hasRunningSession,
+      running,
+      beforeMergeable,
+      uncommitted,
+      unpushed,
+      sessions: sessions.length,
+      ...(inBoard && { inBoard: true }),
+    };
+  }
 
   async sessionLink(session: string): Promise<string> {
     return (await this.tool()).link(session);
@@ -344,6 +575,39 @@ export class Desktop implements Handlers {
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const KIND_ORDER: Record<WorktreeItem["kind"], number> = { task: 0, triage: 1, job: 2 };
+const STAGE_ORDER: Record<WorktreeStage, number> = {
+  done: 0,
+  ended: 1,
+  failed_kept: 2,
+  attention: 3,
+  paused: 4,
+  off: 5,
+  queued: 6,
+  unknown: 7,
+  running: 8,
+};
+
+function compareWorktrees(a: WorktreeItem, b: WorktreeItem): number {
+  return (
+    KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
+    STAGE_ORDER[a.stage] - STAGE_ORDER[b.stage] ||
+    a.repo.localeCompare(b.repo) ||
+    (b.number ?? 0) - (a.number ?? 0) ||
+    a.branch.localeCompare(b.branch)
+  );
+}
+
+function sentPrefixOf(record: PlaceRecord): string {
+  const base = `foreman:${record.project}:`;
+  if (record.ref) return `${base}${record.ref}/`;
+  const run = record.run ?? record.failedRun;
+  if (run) return `${base}job:${run.job}/${run.slot}`;
+  const triage = record.triage ?? record.failedTriage;
+  if (triage) return `${base}triage:${triage.issue}/${triage.triggerAt}`;
+  return `${base}__none__/`;
+}
 
 function toolUrl(kind: DesktopSettings["tool"]): string {
   if (kind === "alma" || kind === "alma-herdr") return `http://127.0.0.1:${process.env["ALMA_PORT"] ?? 23001}`;

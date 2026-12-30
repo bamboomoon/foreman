@@ -102,12 +102,13 @@ export class Records {
     this.save();
   }
 
-  /** 工作区归档后，连同里面的会话一起忘掉 */
-  forget(record: PlaceRecord, sessions: string[], sentPrefix: string): void {
-    this.data.places.splice(this.data.places.indexOf(record), 1);
+  /** 工作区归档后，连同里面的会话一起忘掉；手动删除未完成单子的工作区时可通过 keepPaused 保留单子暂停态 */
+  forget(record: PlaceRecord, sessions: string[], sentPrefix: string, options?: { keepPaused?: boolean }): void {
+    const at = this.data.places.indexOf(record);
+    if (at >= 0) this.data.places.splice(at, 1);
     for (const id of sessions) delete this.data.sessions[id];
     for (const id of Object.keys(this.data.sent)) if (id.startsWith(sentPrefix)) delete this.data.sent[id];
-    if (record.ref) delete this.data.paused[`${record.project}/${record.ref}`];
+    if (record.ref && !options?.keepPaused) delete this.data.paused[`${record.project}/${record.ref}`];
     this.save();
   }
 

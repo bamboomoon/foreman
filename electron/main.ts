@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Desktop } from "../server/desktop.ts";
+import { formatPickedScript } from "../server/sessions/hook.ts";
 import type { Card } from "../shared/board.ts";
 import { API, type Api, type Reply } from "../shared/desktop.ts";
 import type { PauseMode } from "../shared/settings.ts";
@@ -94,9 +95,14 @@ function show(at?: { repo: string; ref: string }): void {
 // ---- 界面的请求 ----
 
 function serve(): void {
-  const shellApi: Pick<Api, "openSession" | "openWorkspace" | "openExternal" | "pickFolder" | "loginItem" | "setLoginItem"> = {
+  const shellApi: Pick<Api, "openSession" | "openWorkspace" | "openFolder" | "openExternal" | "pickFolder" | "pickScript" | "loginItem" | "setLoginItem"> = {
     openSession: async (session) => shell.openExternal(await host.sessionLink(session)),
     openWorkspace: async (place) => shell.openExternal(await host.workspaceLink(place)),
+    openFolder: async (dir) => {
+      if (!(await host.isKnownFolder(dir))) throw new Error("只能打开 Foreman 管理的目录");
+      const error = await shell.openPath(dir);
+      if (error) throw new Error(`打不开目录：${error}`);
+    },
     openExternal: async (url) => {
       if (new URL(url).protocol !== "https:") throw new Error("只能打开 https 链接");
       await shell.openExternal(url);
@@ -104,6 +110,16 @@ function serve(): void {
     pickFolder: async () => {
       const { filePaths } = await dialog.showOpenDialog(window!, { properties: ["openDirectory"], buttonLabel: "选这个目录" });
       return filePaths[0];
+    },
+    pickScript: async (repo) => {
+      const repoDir = host.projectDir(repo);
+      const { filePaths } = await dialog.showOpenDialog(window!, {
+        defaultPath: repoDir,
+        properties: ["openFile"],
+        buttonLabel: "选这个脚本",
+      });
+      const picked = filePaths[0];
+      return picked ? formatPickedScript(picked, repoDir) : undefined;
     },
     // 没打包时登记的会是 Electron 自己
     loginItem: async () => (app.isPackaged ? app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin : undefined),

@@ -12,6 +12,49 @@ export const desktopSchema = z.object({
 });
 export type DesktopSettings = z.output<typeof desktopSchema>;
 
+export type WorktreeKind = "task" | "job" | "triage";
+
+export type WorktreeStage =
+  | "running"
+  | "paused"
+  | "attention"
+  | "queued"
+  | "done"
+  | "ended"
+  | "off"
+  | "failed_kept"
+  | "unknown";
+
+export interface WorktreeItem {
+  id: string;
+  repo: string;
+  kind: WorktreeKind;
+  /** 单子标识，例如 issue:12 或 pr:34 */
+  ref?: string;
+  number?: number;
+  title: string;
+  url?: string;
+  pr?: { number: number; url: string };
+  branch: string;
+  dir: string;
+  stage: WorktreeStage;
+  stageLabel: string;
+  /** 工作树里是否有正在运行的会话 */
+  hasRunningSession: boolean;
+  /** 是否属于运行中（禁止删除） */
+  running: boolean;
+  /** 是否尚未到可合并阶段（删除前需提示确认） */
+  beforeMergeable: boolean;
+  /** 存在未提交或未跟踪改动（禁止删除，避免丢弃代码） */
+  uncommitted: boolean;
+  /** 存在未推送到远端的提交（删除工作树后仍保留在本地分支中） */
+  unpushed: boolean;
+  /** 工作区内的会话数 */
+  sessions: number;
+  /** 是否在当前任务面板中有对应卡片，可直接跳转 */
+  inBoard?: boolean;
+}
+
 export interface DesktopState {
   settings: DesktopSettings;
   /** 设置文件坏了，什么都没在跑 */
@@ -19,6 +62,8 @@ export interface DesktopState {
   hostname: string;
   tool: { connected: boolean; error?: string };
   board: Board;
+  /** 本机当前记录的 worktree 数量，供左侧导航显示 */
+  worktreeCount: number;
   problems: { repo: string; message: string }[];
   /** 新的在前 */
   log: { at: number; message: string }[];
@@ -38,6 +83,8 @@ export interface Api {
   readTeam(repo: string): Promise<TeamState>;
   saveTeam(repo: string, revision: string, values: Team): Promise<{ status: "saved"; revision: string; values: Team } | { status: "conflict" }>;
   models(): Promise<Provider[]>;
+  worktrees(): Promise<WorktreeItem[]>;
+  removeWorktree(placeId: string): Promise<void>;
   command(repo: string, ref: string, command: Command): Promise<void>;
   setTaskPaused(repo: string, ref: string, paused: boolean): Promise<void>;
   resumeQuota(repo: string, ref: string, session: string): Promise<void>;
@@ -47,9 +94,12 @@ export interface Api {
   runJob(repo: string, id: string): Promise<void>;
   openSession(session: string): Promise<void>;
   openWorkspace(place: string): Promise<void>;
+  openFolder(dir: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   /** 选代码目录；取消了就是 undefined */
   pickFolder(): Promise<string | undefined>;
+  /** 选项目下的 worktree 创建后脚本文件（默认定位到该项目根目录），返回可直接执行的命令；取消了就是 undefined */
+  pickScript(repo: string): Promise<string | undefined>;
   /** 登录电脑时启动；没打包的版本设不了，是 undefined */
   loginItem(): Promise<boolean | undefined>;
   setLoginItem(open: boolean): Promise<void>;
@@ -58,6 +108,7 @@ export interface Api {
 /** 界面能调用的，主进程只认这些名字 */
 export const API: (keyof Api)[] = [
   "state", "refresh", "saveSettings", "addProject", "setMode", "createIssue", "useIssue", "readTeam", "saveTeam", "models",
-  "command", "setTaskPaused", "resumeQuota", "clearQuota", "answer", "choose", "runJob", "openSession", "openWorkspace", "openExternal", "pickFolder", "loginItem", "setLoginItem",
+  "worktrees", "removeWorktree",
+  "command", "setTaskPaused", "resumeQuota", "clearQuota", "answer", "choose", "runJob", "openSession", "openWorkspace", "openFolder", "openExternal", "pickFolder", "pickScript", "loginItem", "setLoginItem",
 ];
 export type Reply = { ok: true; value: unknown } | { ok: false; error: string };

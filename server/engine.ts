@@ -1,14 +1,14 @@
 import { cardOf, commandsOf, labelChange } from "./board.ts";
 import type { Board, Command } from "../shared/board.ts";
 import type { Job, PauseMode, TriageSettings } from "../shared/settings.ts";
-import { decide, holdsSlot, stageOf } from "./flow.ts";
+import { decide, holdsSlot, stageOf, type Stage } from "./flow.ts";
 import type { Forge, Snapshot } from "./forge/forge.ts";
 import { isOurs } from "./forge/markers.ts";
 import { fixName, noteText, stopText } from "./forge/texts.ts";
 import { lastReport } from "./history.ts";
 import { progressOf } from "./journal.ts";
 import type { Action, FlowSettings, Local, Ref, Task, Time } from "./model.ts";
-import { currentClaim } from "./ownership.ts";
+import { currentClaim, currentPr } from "./ownership.ts";
 import { Periodic } from "./periodic.ts";
 import { basePrompt, devPrompt, resultPrompt, reviewPrompt, reworkPrompt, tidyPrompt, verdictPrompt, type PromptContext } from "./prompts.ts";
 import { plan } from "./scheduler.ts";
@@ -171,6 +171,26 @@ export class Engine {
       jobs: this.periodic.cards(projects, now),
       quotas,
     };
+  }
+
+  /** 读取单子最近一次同步到的基础信息和流程阶段（只读，供工作区管理使用） */
+  taskMeta(repo: string, ref: Ref): { title: string; url: string; pr?: { number: number; url: string; head: string }; stage: Stage; paused: boolean } | undefined {
+    const item = this.seen.get(`${repo}/${ref}`);
+    if (!item) return undefined;
+    const { task, title, url, prUrl } = item.snapshot;
+    const pr = currentPr(task);
+    return {
+      title,
+      url,
+      ...(pr && prUrl && { pr: { number: pr.number, url: prUrl, head: pr.head } }),
+      stage: stageOf(task),
+      paused: this.isTaskPaused(item),
+    };
+  }
+
+  /** 读取定时任务配置名称（只读，供工作区管理使用） */
+  jobName(repo: string, id: string): string | undefined {
+    return this.setup?.projects.find((p) => p.repo === repo)?.jobs.find((j) => j.id === id)?.name;
   }
 
   private pausedRoundOf(key: string): number | undefined {

@@ -1,5 +1,5 @@
 import { ActionIcon, Badge, Divider, Group as Row, Menu, NavLink, Progress, ScrollArea, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconAlertTriangle, IconBan, IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
+import { IconAlertTriangle, IconBan, IconBell, IconCalendarClock, IconCircleCheck, IconClock, IconFolder, IconGitBranch, IconInbox, IconPlayerPause, IconPlayerPlay, IconProgress, IconSettings } from "@tabler/icons-react";
 import appIcon from "../assets/icon.svg";
 import type { Card, Column } from "../shared/board.ts";
 import type { DesktopState } from "../shared/desktop.ts";
@@ -78,20 +78,30 @@ export function Sidebar({ state, cards, view, setView }: { state: DesktopState; 
           {item()}
           {MAIN_GROUPS.map(item)}
           {board.cards.some((c) => c.column === "skipped") ? item("skipped") : null}
+          {board.jobs.length || machine.projects.length || state.worktreeCount > 0 ? <Divider my={6} mx={6} color="var(--line)" /> : null}
           {board.jobs.length ? (
-            <>
-              <Divider my={6} mx={6} color="var(--line)" />
-              <NavLink
-                component="button"
-                className="side-nav"
-                label="定时任务"
-                leftSection={<IconCalendarClock size={16} stroke={1.7} />}
-                active={view.at === "jobs"}
-                variant="subtle"
-                rightSection={jobsRight}
-                onClick={() => setView({ at: "jobs" })}
-              />
-            </>
+            <NavLink
+              component="button"
+              className="side-nav"
+              label="定时任务"
+              leftSection={<IconCalendarClock size={16} stroke={1.7} />}
+              active={view.at === "jobs"}
+              variant="subtle"
+              rightSection={jobsRight}
+              onClick={() => setView({ at: "jobs" })}
+            />
+          ) : null}
+          {machine.projects.length || state.worktreeCount > 0 ? (
+            <NavLink
+              component="button"
+              className="side-nav"
+              label="工作区"
+              leftSection={<IconGitBranch size={16} stroke={1.7} />}
+              active={view.at === "worktrees"}
+              variant="subtle"
+              rightSection={<Text size="xs" c="dimmed">{state.worktreeCount}</Text>}
+              onClick={() => setView({ at: "worktrees" })}
+            />
           ) : null}
 
           {machine.projects.length ? <div className="side-section-label">项目</div> : null}

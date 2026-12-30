@@ -6,6 +6,7 @@ import type { Agent, Ref, Session, Time } from "../model.ts";
 import { currentClaim } from "../ownership.ts";
 import type { BaseRecord, PlaceRecord, Records } from "../records.ts";
 import type { Place, Tool, ToolSession } from "../tools/tool.ts";
+import { runPostCreateScript } from "./hook.ts";
 import type { Launch, LocalRun, LocalTriage, Observed, RunMark, Sessions, TriageMark } from "./sessions.ts";
 import { readTranscript, type Entry } from "./transcript.ts";
 
@@ -22,15 +23,25 @@ export class LocalSessions implements Sessions {
   private readonly trunk: string;
   private readonly repo: Git;
   private readonly prefix: string;
+  private readonly postCreateScript?: string;
+  private readonly postCreateTimeoutMs?: number;
+  private readonly log?: (message: string) => void;
   private readonly transcripts = new Map<string, { version: string; entries: Entry[] }>();
 
-  constructor(tool: Tool, records: Records, project: { repo: string; trunk: string; dir: string }) {
+  constructor(
+    tool: Tool,
+    records: Records,
+    project: { repo: string; trunk: string; dir: string; postCreateScript?: string; postCreateTimeoutMs?: number; log?: (message: string) => void },
+  ) {
     this.tool = tool;
     this.records = records;
     this.project = project.repo;
     this.trunk = project.trunk;
     this.repo = new Git(project.dir);
     this.prefix = `foreman:${project.repo}:`;
+    if (project.postCreateScript !== undefined) this.postCreateScript = project.postCreateScript;
+    if (project.postCreateTimeoutMs !== undefined) this.postCreateTimeoutMs = project.postCreateTimeoutMs;
+    if (project.log !== undefined) this.log = project.log;
   }
 
   async refresh(): Promise<void> {
@@ -235,6 +246,7 @@ export class LocalSessions implements Sessions {
 
     const start = from === undefined ? undefined : await this.repo.remoteHead(from);
     if (from !== undefined && !start) throw new Error(`远端没有 ${from} 分支`);
+    const beforeIds = new Set((await this.tool.places()).map((p) => p.id));
     const place = await this.tool.open({
       key: this.prefix + key,
       repoDir: this.repo.dir,
@@ -248,6 +260,22 @@ export class LocalSessions implements Sessions {
     if (start && !(await git.contains("HEAD", start))) throw new Error(`工作区不是从 ${from} 的最新提交开始的，先不开工`);
     record.id = place.id;
     this.records.save();
+    if (!beforeIds.has(place.id) && this.postCreateScript?.trim()) {
+      await runPostCreateScript(
+        this.postCreateScript,
+        {
+          worktreeDir: place.dir,
+          repoDir: this.repo.dir,
+          repo: this.project,
+          branch: record.branch,
+          ...(record.ref !== undefined && { ref: record.ref }),
+        },
+        {
+          ...(this.postCreateTimeoutMs !== undefined && { timeoutMs: this.postCreateTimeoutMs }),
+          ...(this.log !== undefined && { log: this.log }),
+        },
+      );
+    }
     return { record, place };
   }
 
