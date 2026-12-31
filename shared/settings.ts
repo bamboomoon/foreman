@@ -80,6 +80,17 @@ function migratePause(raw: unknown): unknown {
   return raw;
 }
 
+function migrateTeam(raw: unknown): unknown {
+  const next = migratePause(raw);
+  if (next && typeof next === "object" && !Array.isArray(next)) {
+    const obj = next as Record<string, unknown>;
+    if (obj["reviewEnabled"] === undefined && Array.isArray(obj["reviewers"]) && obj["reviewers"].length === 0) {
+      return { ...obj, reviewEnabled: false };
+    }
+  }
+  return next;
+}
+
 const teamBase = z.object({
   pause: pauseModeSchema.default("off"),
   trunk: z.string().trim().min(1, "要填基准分支").default("main"),
@@ -89,7 +100,9 @@ const teamBase = z.object({
   fixConflicts: z.boolean().default(true),
   /** CI 失败和冲突连续几次没修好就停下 */
   fixAttempts: z.number("要填数字").int("要填整数").positive("要大于 0").default(5),
-  /** 空的就是不审核 */
+  /** 是否开启自动审核；关闭时仍保留已配置的 reviewers 等设置 */
+  reviewEnabled: z.boolean().default(true),
+  /** 审核者列表；reviewEnabled 为 false 或列表为空时不审核 */
   reviewers: z
     .array(agent.extend({
       id: z.string().regex(/^[\w.-]+$/, "只能用字母、数字、点、横线和下划线"),
@@ -121,7 +134,7 @@ const teamBase = z.object({
 });
 
 /** 团队设置：存在设置 Issue 里，全队一致 */
-export const teamSchema = z.preprocess(migratePause, teamBase);
+export const teamSchema = z.preprocess(migrateTeam, teamBase);
 
 export type Team = z.output<typeof teamSchema>;
 export type AgentChoice = z.output<typeof agent>;

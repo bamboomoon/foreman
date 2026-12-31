@@ -116,6 +116,31 @@ describe("客户端后台", () => {
     await d.useIssue("o/r", 8);
     assert.equal((await d.state()).settings.machine.projects[0]!.issue, 8);
   });
+  it("关闭自动审核时跳过审核者模型检查，且保留审核者配置", async () => {
+    const d = host();
+    await d.addProject(repo);
+    const withMissingReviewer = teamSchema.parse({
+      dev: MODEL,
+      reviewEnabled: true,
+      reviewers: [{ id: "r1", model: "gone/x", fallback: { model: "gone/y", prompt: "备用 {{task}}" }, prompt: "主审 {{task}}", timeoutMinutes: 60 }],
+      rework: { rows: [{ session: "original" }] },
+    });
+    bodies.set(8, renderTeam(withMissingReviewer));
+    await d.useIssue("o/r", 8);
+    await assert.rejects(d.setMode("o/r", "on"), /本机没有模型 gone\/x/);
+
+    const loaded = await d.readTeam("o/r");
+    assert.equal(loaded.status, "ready");
+    const saved = await d.saveTeam("o/r", loaded.revision, { ...loaded.values, reviewEnabled: false });
+    assert.equal(saved.status, "saved");
+    await d.setMode("o/r", "on");
+    assert.equal((await d.state()).settings.machine.projects[0]!.mode, "on");
+
+    const after = await d.readTeam("o/r");
+    assert.equal(after.status, "ready");
+    assert.equal(after.values.reviewEnabled, false);
+    assert.deepEqual(after.values.reviewers, withMissingReviewer.reviewers);
+  });
   it("编程工具连不上时不读平台，写明原因；恢复后重新连上接着走", async () => {
     const d = host();
     await d.addProject(repo);

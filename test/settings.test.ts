@@ -129,6 +129,20 @@ describe("团队设置", () => {
       assert.deepEqual(state.status === "ready" && state.values, saved);
     }
   });
+  it("审核开关默认开启，兼容旧配置空审核者列表，关闭后保留配置且读写幂等", () => {
+    assert.equal(teamSchema.parse({}).reviewEnabled, true);
+    const legacyOff = teamSchema.parse({ reviewers: [] });
+    assert.equal(legacyOff.reviewEnabled, false);
+    assert.deepEqual(teamSchema.parse(legacyOff), legacyOff);
+    assert.equal(teamSchema.parse({ reviewEnabled: true, reviewers: [] }).reviewEnabled, true);
+    const closed = team({
+      reviewEnabled: false,
+      reviewInParallel: false,
+      reviewers: [{ id: "carbon", model: "a/b", fallback: { model: "c/d", prompt: "备用 {{task}}" }, prompt: "审核 {{task}}", timeoutMinutes: 45 }],
+    });
+    const state = parseTeam(renderTeam(closed));
+    assert.deepEqual(state.status === "ready" && state.values, closed);
+  });
   it("写进 Issue 再读出来不变，提示词里有代码块也一样", () => {
     const prompt = "先跑：\n```json\n{}\n```\n再看 <!-- 注释 -->";
     const saved = team({
@@ -205,6 +219,18 @@ describe("每轮读设置", () => {
     assert.deepEqual(p!.settings.timeouts, { dev: 600_000, rework: 1_200_000, reviewers: { r: 1_800_000 } });
     assert.deepEqual(p!.prompts, { rework: "改", reviewers: { r: "审" } });
     assert.deepEqual(p!.settings.reviewers, [{ id: "r", model: "c/d", account: "c" }]);
+  });
+  it("关闭自动审核时流程跳过审核，但保留审核者配置与超时", async () => {
+    const values = team({
+      dev: { model: "a/b", timeoutMinutes: 10 },
+      reviewEnabled: false,
+      reviewers: [{ id: "r", model: "c/d", fallback: { model: "e/f", prompt: "备" }, timeoutMinutes: 30, prompt: "审" }],
+    });
+    const { projects: [p] } = await setup(forge({ 1: renderTeam(values) })).load(machine("on", 1));
+    assert.deepEqual(p!.settings.reviewers, []);
+    assert.deepEqual(p!.settings.timeouts.reviewers, { r: 1_800_000 });
+    assert.deepEqual(p!.prompts.reviewers, { r: "审" });
+    assert.deepEqual(p!.prompts.reviewerFallbacks, { r: "备" });
   });
 });
 

@@ -182,7 +182,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
           <Tabs.List className="flow-tabs-list">
             {step("开发", agentText(dev), ["dev", "trunk", "retries", "asks"])}
             {step("CI 和冲突", draft.requireCi ? "必须通过" : "不要求", ["ci", "fixAttempts"])}
-            {step("审核", reviewers.length ? `${reviewers.length} 个` : "不审核", ["reviewers"])}
+            {step("审核", !draft.reviewEnabled ? "关闭" : reviewers.length ? `${reviewers.length} 个` : "不审核", ["reviewEnabled", "reviewers"])}
             {step("修改", rework.enabled ? `最多 ${rework.rows.length} 次` : "关闭", ["rework"])}
             {step("收尾", "手动合并")}
             {step("Bug 分诊", draft.triage.mode === "off" ? "关闭" : draft.triage.mode === "suggest" ? "仅建议" : `自动 · ${draft.triage.dailyLimit}/天`, ["triage"])}
@@ -223,13 +223,22 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
               <Tabs.Panel value="审核">
                 <Stack gap={16}>
                   {errors.get("reviewers") ? <Alert color="red" radius="md">{errors.get("reviewers")}</Alert> : null}
-                  {reviewers.length > 1 ? (
-                    <Panel title="审核方式">
+                  <Panel
+                    title="审核策略"
+                    hint="关掉自动审核后，PR 通过 CI（或开发完成）即视为完成；已配置的审核者与提示词会保留，重新开启后生效"
+                  >
+                    <Setting
+                      label="自动审核"
+                      sub={draft.reviewEnabled ? undefined : reviewers.length ? `已关闭，以下 ${reviewers.length} 个审核者配置已保留` : "已关闭"}
+                    >
+                      <Switch aria-label="自动审核" checked={draft.reviewEnabled} onChange={(e) => set({ reviewEnabled: e.currentTarget.checked })} />
+                    </Setting>
+                    {reviewers.length > 1 ? (
                       <Setting label="同时审核" hint="关掉就一个审完再审下一个。全部通过才算过">
                         <Switch aria-label="同时审核" checked={draft.reviewInParallel} onChange={(e) => set({ reviewInParallel: e.currentTarget.checked })} />
                       </Setting>
-                    </Panel>
-                  ) : null}
+                    ) : null}
+                  </Panel>
                   {reviewers.map((r, i) => (
                     <Panel
                       key={i}
@@ -283,7 +292,9 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                   ))}
                   {reviewers.length ? null : (
                     <Panel padded>
-                      <Text size="xs" c="dimmed">当前无审核者，CI 通过即视为完成。</Text>
+                      <Text size="xs" c="dimmed">
+                        {draft.reviewEnabled ? "当前无审核者，CI 通过即视为完成。" : "当前无审核者，可提前添加配置，开启自动审核后生效。"}
+                      </Text>
                     </Panel>
                   )}
                   <div>

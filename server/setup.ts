@@ -11,13 +11,14 @@ import type { Tool } from "./tools/tool.ts";
 
 const MINUTE = 60_000;
 
-export function flowSettings({ dev, reviewers, rework, requireCi, fixConflicts, fixAttempts, reviewInParallel, retries, asks, archive, ciGraceMinutes }: Team): FlowSettings {
+export function flowSettings({ dev, reviewEnabled, reviewers, rework, requireCi, fixConflicts, fixAttempts, reviewInParallel, retries, asks, archive, ciGraceMinutes }: Team): FlowSettings {
+  const activeReviewers = reviewEnabled ? reviewers : [];
   return {
     dev: agentOf(dev),
     requireCi,
     fixConflicts,
     fixAttempts,
-    reviewers: reviewers.map((r) => ({ id: r.id, ...agentOf(r), ...(r.fallback && { fallback: agentOf(r.fallback) }) })),
+    reviewers: activeReviewers.map((r) => ({ id: r.id, ...agentOf(r), ...(r.fallback && { fallback: agentOf(r.fallback) }) })),
     reviewInParallel,
     rework: {
       enabled: rework.enabled,

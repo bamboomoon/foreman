@@ -211,6 +211,24 @@ try {
     await see("已保存");
     assert.deepEqual(calls("saveTeam").at(-1)[2].reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
   });
+  await step("审核可独立关闭且保留已配置的审核者", async () => {
+    await toggle("自动审核");
+    await see("已关闭，以下 1 个审核者配置已保留");
+    await see("已独立设置");
+    await click("保存");
+    await see("已保存");
+    const closedTeam = calls("saveTeam").at(-1)[2];
+    assert.equal(closedTeam.reviewEnabled, false);
+    assert.equal(closedTeam.reviewers.length, 1);
+    assert.deepEqual(closedTeam.reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
+    await toggle("自动审核");
+    await click("保存");
+    await see("已保存");
+    const reopenedTeam = calls("saveTeam").at(-1)[2];
+    assert.equal(reopenedTeam.reviewEnabled, true);
+    assert.equal(reopenedTeam.reviewers.length, 1);
+    assert.deepEqual(reopenedTeam.reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
+  });
   await step("改模型并保存", async () => {
     await click("开发", "[role=tab]");
     await click("开发的模型", "input");

@@ -254,8 +254,8 @@ export class Desktop implements Handlers {
     const providers = await this.models();
     const used = [
       team.dev,
-      ...team.reviewers,
-      ...team.reviewers.flatMap((r) => (r.fallback ? [r.fallback] : [])),
+      ...(team.reviewEnabled ? team.reviewers : []),
+      ...(team.reviewEnabled ? team.reviewers.flatMap((r) => (r.fallback ? [r.fallback] : [])) : []),
       ...(team.rework.enabled ? team.rework.rows.flatMap((r) => (r.session === "new" ? [r.agent] : [])) : []),
       ...(team.triage.mode !== "off" ? [team.triage.agent, ...(team.triage.fallback ? [team.triage.fallback] : [])] : []),
     ];
