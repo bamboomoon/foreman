@@ -1,4 +1,4 @@
-import type { AgentChoice, Machine, ProjectEntry, Team } from "../shared/settings.ts";
+import { activeReviewers, type AgentChoice, type Machine, type ProjectEntry, type Team } from "../shared/settings.ts";
 import type { Project, Setup } from "./engine.ts";
 import type { Forge } from "./forge/forge.ts";
 import { GitHub } from "./forge/github.ts";
@@ -11,14 +11,14 @@ import type { Tool } from "./tools/tool.ts";
 
 const MINUTE = 60_000;
 
-export function flowSettings({ dev, reviewEnabled, reviewers, rework, requireCi, fixConflicts, fixAttempts, reviewInParallel, retries, asks, archive, ciGraceMinutes }: Team): FlowSettings {
-  const activeReviewers = reviewEnabled ? reviewers : [];
+export function flowSettings(team: Team): FlowSettings {
+  const { dev, reviewers, rework, requireCi, fixConflicts, fixAttempts, reviewInParallel, retries, asks, archive, ciGraceMinutes } = team;
   return {
     dev: agentOf(dev),
     requireCi,
     fixConflicts,
     fixAttempts,
-    reviewers: activeReviewers.map((r) => ({ id: r.id, ...agentOf(r), ...(r.fallback && { fallback: agentOf(r.fallback) }) })),
+    reviewers: activeReviewers(team).map((r) => ({ id: r.id, ...agentOf(r), ...(r.fallback && { fallback: agentOf(r.fallback) }) })),
     reviewInParallel,
     rework: {
       enabled: rework.enabled,

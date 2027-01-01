@@ -102,16 +102,17 @@ const teamBase = z.object({
   fixAttempts: z.number("要填数字").int("要填整数").positive("要大于 0").default(5),
   /** 是否开启自动审核；关闭时仍保留已配置的 reviewers 等设置 */
   reviewEnabled: z.boolean().default(true),
-  /** 审核者列表；reviewEnabled 为 false 或列表为空时不审核 */
+  /** 保留全部审核者配置，包括已暂停的审核者 */
   reviewers: z
     .array(agent.extend({
       id: z.string().regex(/^[\w.-]+$/, "只能用字母、数字、点、横线和下划线"),
+      paused: z.boolean().default(false),
       fallback: agent.extend({ prompt }).optional(),
       prompt,
       timeoutMinutes: minutes(60),
     }))
     .refine((all) => new Set(all.map((r) => r.id)).size === all.length, "审核者的名字不能重复")
-    .default([{ id: "carbon", ...agy("gemini-4-carbon", "high"), timeoutMinutes: 60 }]),
+    .default([{ id: "carbon", paused: false, ...agy("gemini-4-carbon", "high"), timeoutMinutes: 60 }]),
   reviewInParallel: z.boolean().default(true),
   rework: z
     .object({
@@ -138,6 +139,10 @@ export const teamSchema = z.preprocess(migrateTeam, teamBase);
 
 export type Team = z.output<typeof teamSchema>;
 export type AgentChoice = z.output<typeof agent>;
+
+export function activeReviewers({ reviewEnabled, reviewers }: Team) {
+  return reviewEnabled ? reviewers.filter((r) => !r.paused) : [];
+}
 
 const project = z.object({
   repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, "写成 owner/name"),

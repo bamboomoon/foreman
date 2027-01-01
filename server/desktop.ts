@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { desktopSchema, type Api, type DesktopSettings, type DesktopState, type WorktreeItem, type WorktreeStage } from "../shared/desktop.ts";
-import { firstError, type ProjectEntry, type Team } from "../shared/settings.ts";
+import { activeReviewers, firstError, type ProjectEntry, type Team } from "../shared/settings.ts";
 import { createSettingsIssue, inspect } from "./admin.ts";
 import { Engine } from "./engine.ts";
 import type { Forge } from "./forge/forge.ts";
@@ -254,8 +254,7 @@ export class Desktop implements Handlers {
     const providers = await this.models();
     const used = [
       team.dev,
-      ...(team.reviewEnabled ? team.reviewers : []),
-      ...(team.reviewEnabled ? team.reviewers.flatMap((r) => (r.fallback ? [r.fallback] : [])) : []),
+      ...activeReviewers(team).flatMap((r) => r.fallback ? [r, r.fallback] : [r]),
       ...(team.rework.enabled ? team.rework.rows.flatMap((r) => (r.session === "new" ? [r.agent] : [])) : []),
       ...(team.triage.mode !== "off" ? [team.triage.agent, ...(team.triage.fallback ? [team.triage.fallback] : [])] : []),
     ];

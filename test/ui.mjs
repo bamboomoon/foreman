@@ -229,6 +229,33 @@ try {
     assert.equal(reopenedTeam.reviewers.length, 1);
     assert.deepEqual(reopenedTeam.reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
   });
+  await step("全部暂停时跳过审核，自动审核开关不变", async () => {
+    await click("暂停审核者 1");
+    await see("审核者已全部暂停，将跳过审核");
+    await click("保存");
+    const paused = calls("saveTeam").at(-1)[2];
+    assert.equal(paused.reviewEnabled, true);
+    assert.equal(paused.reviewers[0].paused, true);
+    assert.deepEqual(paused.reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
+  });
+  await step("新增审核者默认参与，暂停与恢复互不影响", async () => {
+    await click("添加审核者");
+    await see("1/2 参与");
+    // 避开右下角连续保存的通知
+    await ev(`document.querySelector('[aria-label="暂停审核者 2"]').scrollIntoView({ block: "center" })`);
+    await click("暂停审核者 2");
+    await see("审核者已全部暂停，将跳过审核");
+    await click("恢复审核者 1");
+    await see("1/2 参与");
+    await toggle("自动审核");
+    await see("已关闭，以下 2 个审核者配置已保留");
+    await toggle("自动审核");
+    await click("保存");
+    const resumed = calls("saveTeam").at(-1)[2];
+    assert.equal(resumed.reviewEnabled, true);
+    assert.deepEqual(resumed.reviewers.map((r) => r.paused), [false, true]);
+    assert.equal(resumed.reviewers[0].fallback.prompt, "备用独立规范 {{task}}");
+  });
   await step("改模型并保存", async () => {
     await click("开发", "[role=tab]");
     await click("开发的模型", "input");

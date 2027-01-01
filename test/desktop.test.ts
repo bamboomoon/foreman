@@ -116,6 +116,24 @@ describe("客户端后台", () => {
     await d.useIssue("o/r", 8);
     assert.equal((await d.state()).settings.machine.projects[0]!.issue, 8);
   });
+  it("启用项目时只检查未暂停审核者的主备模型", async () => {
+    const d = host();
+    await d.addProject(repo);
+    const values = teamSchema.parse({
+      ...team, reviewEnabled: true,
+      reviewers: [
+        { id: "a", model: "gone/x", fallback: { model: "gone/y" }, paused: true },
+        { id: "b", ...MODEL },
+      ],
+    });
+    bodies.set(8, renderTeam(values));
+    await d.useIssue("o/r", 8);
+    await d.setMode("o/r", "on");
+    await d.setMode("o/r", "off");
+    values.reviewers[1]!.fallback = { model: "gone/z" };
+    bodies.set(8, renderTeam(values));
+    await assert.rejects(d.setMode("o/r", "on"), /本机没有模型 gone\/z/);
+  });
   it("关闭自动审核时跳过审核者模型检查，且保留审核者配置", async () => {
     const d = host();
     await d.addProject(repo);

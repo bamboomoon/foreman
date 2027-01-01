@@ -7,7 +7,7 @@ import { createSettingsIssue, inspect } from "../server/admin.ts";
 import type { Forge } from "../server/forge/forge.ts";
 import { repoIn } from "../server/git.ts";
 import { reviewPrompt, type PromptContext } from "../server/prompts.ts";
-import { Loader } from "../server/setup.ts";
+import { flowSettings, Loader } from "../server/setup.ts";
 import { parseTeam, renderTeam, TeamStore } from "../server/team.ts";
 import { BLANK_TEMPLATE, JOB_TEMPLATES, unknownJobPlaceholders } from "../shared/jobs.ts";
 import { DEFAULT_PROMPTS, DEFAULT_TRIAGE_PROMPT, FIXED, FIXED_TRIAGE, fill, unknownPlaceholders, unknownTriagePlaceholders } from "../shared/prompts.ts";
@@ -219,6 +219,25 @@ describe("每轮读设置", () => {
     assert.deepEqual(p!.settings.timeouts, { dev: 600_000, rework: 1_200_000, reviewers: { r: 1_800_000 } });
     assert.deepEqual(p!.prompts, { rework: "改", reviewers: { r: "审" } });
     assert.deepEqual(p!.settings.reviewers, [{ id: "r", model: "c/d", account: "c" }]);
+  });
+  it("只让未暂停的审核者按原顺序参与审核，全部暂停等同关闭自动审核", () => {
+    const values = team({
+      reviewInParallel: false,
+      reviewers: [
+        { id: "a", model: "a/1", paused: true, fallback: { model: "b/2", prompt: "备" }, prompt: "审" },
+        { id: "b", model: "b/1" },
+        { id: "c", model: "c/1", paused: false },
+      ],
+    });
+    const state = parseTeam(renderTeam(values));
+    assert.equal(state.status, "ready");
+    assert.deepEqual(state.values, values);
+    const flow = flowSettings(state.values);
+    assert.deepEqual(flow.reviewers.map((r) => r.id), ["b", "c"]);
+    assert.equal(flow.reviewInParallel, false);
+    const allPaused = team({ ...values, reviewers: values.reviewers.map((r) => ({ ...r, paused: true })) });
+    assert.equal(allPaused.reviewEnabled, true);
+    assert.deepEqual(flowSettings(allPaused), flowSettings({ ...values, reviewEnabled: false }));
   });
   it("关闭自动审核时流程跳过审核，但保留审核者配置与超时", async () => {
     const values = team({

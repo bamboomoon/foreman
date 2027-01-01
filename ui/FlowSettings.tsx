@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import type { DesktopState, TeamState } from "../shared/desktop.ts";
 import { agentText } from "../shared/format.ts";
 import { DEFAULT_PROMPTS } from "../shared/prompts.ts";
-import { teamSchema, type AgentChoice, type ProjectEntry, type Team } from "../shared/settings.ts";
+import { activeReviewers, teamSchema, type AgentChoice, type ProjectEntry, type Team } from "../shared/settings.ts";
 import { AgentPicker, Models } from "./AgentPicker.tsx";
 import { api, useAction, useLoad } from "./api.ts";
 import { JobSettings } from "./JobSettings.tsx";
@@ -59,6 +59,15 @@ export function FlowSettings(props: Props) {
   );
 }
 
+function reviewStatus(team: Team) {
+  const total = team.reviewers.length;
+  if (!team.reviewEnabled) return { note: "关闭", sub: total ? `已关闭，以下 ${total} 个审核者配置已保留` : "已关闭" };
+  if (!total) return { note: "不审核" };
+  const active = activeReviewers(team).length;
+  if (!active) return { note: "全部暂停", sub: "审核者已全部暂停，将跳过审核" };
+  return { note: `${active}/${total} 参与` };
+}
+
 function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadTeam(): void }) {
   const { project, reload, setDirty } = props;
   const [{ values: saved, revision }, setSaved] = useState(loaded);
@@ -73,6 +82,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
   const errors = new Map(checked.success ? [] : checked.error.issues.toReversed().map((i) => [i.path.join("."), i.message]));
   const set = (change: Partial<Team>) => setDraft((d) => ({ ...d, ...change }));
   const { dev, reviewers, rework } = draft;
+  const review = reviewStatus(draft);
   const setRework = (change: Partial<Team["rework"]>) => set({ rework: { ...rework, ...change } });
   const setReviewer = (at: number, reviewer: Team["reviewers"][number]) => set({ reviewers: replace(reviewers, at, reviewer) });
   const save = (values: Team, done: string) => run(async () => {
@@ -87,7 +97,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
     let n = reviewers.length + 1;
     while (reviewers.some((r) => r.id === `reviewer-${n}`)) n++;
     const last = reviewers.at(-1);
-    set({ reviewers: [...reviewers, { id: `reviewer-${n}`, ...agentOf(last ?? dev), timeoutMinutes: last?.timeoutMinutes ?? 60 }] });
+    set({ reviewers: [...reviewers, { id: `reviewer-${n}`, paused: false, ...agentOf(last ?? dev), timeoutMinutes: last?.timeoutMinutes ?? 60 }] });
   };
 
   const step = (value: string, note: string, paths: string[] = []) => {
@@ -182,7 +192,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
           <Tabs.List className="flow-tabs-list">
             {step("开发", agentText(dev), ["dev", "trunk", "retries", "asks"])}
             {step("CI 和冲突", draft.requireCi ? "必须通过" : "不要求", ["ci", "fixAttempts"])}
-            {step("审核", !draft.reviewEnabled ? "关闭" : reviewers.length ? `${reviewers.length} 个` : "不审核", ["reviewEnabled", "reviewers"])}
+            {step("审核", review.note, ["reviewEnabled", "reviewers"])}
             {step("修改", rework.enabled ? `最多 ${rework.rows.length} 次` : "关闭", ["rework"])}
             {step("收尾", "手动合并")}
             {step("Bug 分诊", draft.triage.mode === "off" ? "关闭" : draft.triage.mode === "suggest" ? "仅建议" : `自动 · ${draft.triage.dailyLimit}/天`, ["triage"])}
@@ -225,16 +235,13 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                   {errors.get("reviewers") ? <Alert color="red" radius="md">{errors.get("reviewers")}</Alert> : null}
                   <Panel
                     title="审核策略"
-                    hint="关掉自动审核后，PR 通过 CI（或开发完成）即视为完成；已配置的审核者与提示词会保留，重新开启后生效"
+                    hint="只有未暂停的审核者参与审核。关闭自动审核会保留每位审核者的暂停状态和配置。"
                   >
-                    <Setting
-                      label="自动审核"
-                      sub={draft.reviewEnabled ? undefined : reviewers.length ? `已关闭，以下 ${reviewers.length} 个审核者配置已保留` : "已关闭"}
-                    >
+                    <Setting label="自动审核" sub={review.sub}>
                       <Switch aria-label="自动审核" checked={draft.reviewEnabled} onChange={(e) => set({ reviewEnabled: e.currentTarget.checked })} />
                     </Setting>
                     {reviewers.length > 1 ? (
-                      <Setting label="同时审核" hint="关掉就一个审完再审下一个。全部通过才算过">
+                      <Setting label="同时审核" hint="关掉就一个审完再审下一个。参与审核的人都通过才算过">
                         <Switch aria-label="同时审核" checked={draft.reviewInParallel} onChange={(e) => set({ reviewInParallel: e.currentTarget.checked })} />
                       </Setting>
                     ) : null}
@@ -245,11 +252,21 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                       title={`审核者 ${i + 1}`}
                       hint="改名后按新的审核者算"
                       action={
-                        <Tooltip label="删除审核者">
-                          <ActionIcon variant="subtle" color="gray" size="sm" aria-label={`删除审核者 ${i + 1}`} onClick={() => set({ reviewers: reviewers.filter((_, k) => k !== i) })}>
-                            <IconTrash size={15} />
-                          </ActionIcon>
-                        </Tooltip>
+                        <Row gap={8} wrap="nowrap">
+                          {r.paused ? <Text size="xs" c="dimmed">已暂停</Text> : null}
+                          <Button
+                            variant="subtle" color={r.paused ? "blue" : "gray"} size="compact-xs"
+                            aria-label={`${r.paused ? "恢复" : "暂停"}审核者 ${i + 1}`}
+                            onClick={() => setReviewer(i, { ...r, paused: !r.paused })}
+                          >
+                            {r.paused ? "恢复" : "暂停"}
+                          </Button>
+                          <Tooltip label="删除审核者">
+                            <ActionIcon variant="subtle" color="gray" size="sm" aria-label={`删除审核者 ${i + 1}`} onClick={() => set({ reviewers: reviewers.filter((_, k) => k !== i) })}>
+                              <IconTrash size={15} />
+                            </ActionIcon>
+                          </Tooltip>
+                        </Row>
                       }
                     >
                       <Setting label="标识名" error={errors.get(`reviewers.${i}.id`)}>
