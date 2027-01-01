@@ -282,7 +282,7 @@ class Decision {
     // 只有审核不过才按表换人，其余都回最近改代码的会话
     const rows = this.ctx.settings.rework.rows;
     const row = rework.cause === "review" ? rows[Math.min(this.rejections(), rows.length) - 1] : undefined;
-    const agent = row?.session === "new" ? row.agent : this.ctx.settings.dev;
+    const agent = row?.session === "new" && row.agent !== "dev" ? row.agent : this.ctx.settings.dev;
     const result = this.writer(key, "rework", agent, row?.session !== "new");
     if (Array.isArray(result)) return result;
     if (result.kind === "question") return [append({ type: "stop", reason: "needs_answer" })];

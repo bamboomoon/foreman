@@ -303,6 +303,19 @@ try {
     assert.ok(await ev(`[...document.querySelectorAll("button")].find((b) => b.innerText === "保存").disabled`));
     await click("放弃修改");
   });
+  await step("返工新会话可沿用开发模型，也能改回指定模型", async () => {
+    await click("修改", "[role=tab]");
+    await click("第 2 次的模型", "input");
+    await click("沿用开发模型", "[role=option]");
+    await click("保存");
+    await see("已保存");
+    assert.deepEqual(calls("saveTeam").at(-1)[2].rework.rows[1], { session: "new", agent: "dev" });
+    assert.equal(await ev(`document.querySelector('[aria-label="第 2 次的思考档位"]') === null`), true);
+    await click("第 2 次的模型", "input");
+    await click("Sonnet", "[role=option]");
+    await click("保存");
+    assert.deepEqual(calls("saveTeam").at(-1)[2].rework.rows[1], { session: "new", agent: { model: "claude/sonnet" } });
+  });
   await step("配置 Bug 自动分诊并保存", async () => {
     await click("Bug 分诊", "[role=tab]");
     await ev(`[...document.querySelectorAll("input[type=radio]")].find((r) => r.value === "auto").click()`);

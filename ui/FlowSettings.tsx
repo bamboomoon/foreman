@@ -380,7 +380,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                                     onChange={(v) => { if (v !== r.session) setRework({ rows: replace(rework.rows, i, v === "new" ? { session: "new", agent: agentOf(dev) } : { session: "original" }) }); }}
                                   />
                                 </Table.Td>
-                                <Table.Td>{r.session === "new" ? <AgentPicker name={`第 ${i + 1} 次`} value={r.agent} onChange={(agent) => setRework({ rows: replace(rework.rows, i, { session: "new", agent }) })} /> : <Text size="xs" c="dimmed">沿用原模型</Text>}</Table.Td>
+                                <Table.Td>{r.session === "new" ? <AgentPicker name={`第 ${i + 1} 次`} allowDev value={r.agent} onChange={(agent) => setRework({ rows: replace(rework.rows, i, { session: "new", agent }) })} /> : <Text size="xs" c="dimmed">沿用原模型</Text>}</Table.Td>
                                 <Table.Td>
                                   <Tooltip label="删除该轮">
                                     <ActionIcon variant="subtle" color="gray" size="sm" disabled={rework.rows.length === 1} aria-label={`删除第 ${i + 1} 次`} onClick={() => setRework({ rows: rework.rows.filter((_, k) => k !== i) })}>

@@ -243,7 +243,7 @@ export interface FlowSettings {
   archive: boolean;
 }
 
-export type ReworkRow = { session: "original" } | { session: "new"; agent: Agent };
+export type ReworkRow = { session: "original" } | { session: "new"; agent: Agent | "dev" };
 
 export interface Limits {
   total?: number;

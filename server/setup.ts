@@ -29,7 +29,7 @@ export function flowSettings(team: Team): FlowSettings {
     reviewInParallel,
     rework: {
       enabled: rework.enabled,
-      rows: rework.rows.map((r) => (r.session === "new" ? { session: "new", agent: agentOf(r.agent) } : r)),
+      rows: rework.rows.map((r) => (r.session === "new" ? { session: "new", agent: r.agent === "dev" ? "dev" : agentOf(r.agent) } : r)),
     },
     retries,
     asks,

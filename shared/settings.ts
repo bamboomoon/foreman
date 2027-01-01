@@ -23,7 +23,7 @@ const triagePrompt = z
   .refine((text) => unknownTriagePlaceholders(text).length === 0, { error: (issue) => `不认识的占位符：${unknownTriagePlaceholders(String(issue.input)).join("、")}` })
   .optional();
 
-const reworkRow = z.discriminatedUnion("session", [z.object({ session: z.literal("original") }), z.object({ session: z.literal("new"), agent })]);
+const reworkRow = z.discriminatedUnion("session", [z.object({ session: z.literal("original") }), z.object({ session: z.literal("new"), agent: z.union([agent, z.literal("dev")]) })]);
 
 const agy = (model: string, thinking: string) => ({ model: `antigravity/${model}`, thinking, mode: "full-access" });
 

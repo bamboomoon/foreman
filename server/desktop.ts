@@ -255,7 +255,7 @@ export class Desktop implements Handlers {
     const used = [
       team.dev,
       ...activeReviewers(team).flatMap((r) => r.fallback ? [r, r.fallback] : [r]),
-      ...(team.rework.enabled ? team.rework.rows.flatMap((r) => (r.session === "new" ? [r.agent] : [])) : []),
+      ...(team.rework.enabled ? team.rework.rows.flatMap((r) => (r.session === "new" && r.agent !== "dev" ? [r.agent] : [])) : []),
       ...(team.triage.mode !== "off" ? [team.triage.agent, ...(team.triage.fallback ? [team.triage.fallback] : [])] : []),
     ];
     const known = new Set(providers.flatMap((p) => p.models.map((m) => `${p.value}/${m.value}`)));

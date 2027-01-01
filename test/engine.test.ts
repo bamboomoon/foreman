@@ -19,7 +19,7 @@ class World {
   tasks = new Map<string, Task>();
   locals = new Map<string, Local>();
   calls: string[] = [];
-  startedModels = new Map<string, string>();
+  startedAgents = new Map<string, FlowSettings["dev"]>();
   startedTexts = new Map<string, string>();
   /** 让某个调用失败 */
   broken = new Set<string>();
@@ -96,7 +96,7 @@ class World {
         this.locals.get(task.ref)!.workspace = { clean: true, base: "ready" };
       },
       start: async ({ task }, { key, text, agent }) => {
-        this.startedModels.set(key, agent.model);
+        this.startedAgents.set(key, agent);
         this.call("start", key);
         this.startedTexts.set(key, text);
         assert.ok(text.length > 100);
@@ -139,9 +139,33 @@ describe("调度循环", () => {
     const project = w.project({ developers: developersOf(next), settings: flowSettings(next), prompts: { dev: next.dev.prompt, reviewers: {} } });
     await engine([project], { total: 3 }).tick();
     for (const [key, model, prompt] of [["issue:1/1/dev/0/0", "a/old", "旧指令"], ["issue:2/1/dev/0/0", "b/new", "新指令"], ["issue:3/2/dev/0/0", "a/old", "旧指令"]] as const) {
-      assert.equal(w.startedModels.get(key), model, key);
+      assert.equal(w.startedAgents.get(key)?.model, model, key);
       assert.ok(w.startedTexts.get(key)?.includes(prompt), key);
     }
+  });
+  it("返工沿用开发模型时按认领时的配置开新会话，仍发修改提示词", async () => {
+    const w = new World();
+    const old = teamSchema.parse({ dev: { model: "a/old", thinking: "high", mode: "full-access" } });
+    const team = teamSchema.parse({
+      dev: { model: "b/new" }, devHistory: [old.dev],
+      rework: { rows: [{ session: "new", agent: "dev" }], prompt: "按意见修改 {{task}}" },
+    });
+    const task = w.queued(1);
+    task.claims.push({ id: 1, fresh: true, machine: "m", round: 1, since: 1, developerVersion: developersOf(old).active });
+    task.issue!.labels = { "auto:in-progress": 1 };
+    task.pr = {
+      number: 9, state: "open", draft: false, head: "h1", headAt: 1, stacked: false, labels: { "auto:pr": 2, "auto:fixing": 3 },
+      ci: "passed", mergeable: "clean", verdicts: [], feedback: [],
+    };
+    task.journal.push({ type: "adopted", round: 1 }, { type: "rework", round: 1, cause: "review", head: "h1", feedback: [] });
+    w.locals.set(task.ref, {
+      workspace: { clean: true, base: "ready" },
+      sessions: [{ id: "dev", role: "writer", state: "ended", startedAt: 1, lastActivityAt: 2, turns: [{ key: "issue:1/1/dev/0/0", outcome: { kind: "finished" } }] }],
+    });
+    await engine([w.project({ developers: developersOf(team), settings: flowSettings(team), prompts: { rework: team.rework.prompt, reviewers: {} } })]).tick();
+    const key = "issue:1/1/rework/0/1/0";
+    assert.deepEqual(w.startedAgents.get(key), { account: "a", model: "a/old", thinking: "high", mode: "full-access" });
+    assert.ok(w.startedTexts.get(key)?.includes("按意见修改"));
   });
   it("从认领走到开会话，会话在跑时不再动", async () => {
     const w = new World();
