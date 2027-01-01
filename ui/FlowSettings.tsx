@@ -1,6 +1,6 @@
 /** 一个项目：全队共用的开发流程，和它在这台电脑上怎么跑 */
 import { ActionIcon, Alert, Badge, Button, Center, Group as Row, Loader, Menu, ScrollArea, Select, Stack, Switch, Table, Tabs, Text, TextInput, Title, Tooltip } from "@mantine/core";
-import { IconAlertTriangle, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
+import { IconAlertTriangle, IconPlayerPause, IconPlayerPlay, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import type { DesktopState, TeamState } from "../shared/desktop.ts";
 import { agentText } from "../shared/format.ts";
@@ -255,7 +255,9 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                         <Row gap={8} wrap="nowrap">
                           {r.paused ? <Text size="xs" c="dimmed">已暂停</Text> : null}
                           <Button
-                            variant="subtle" color={r.paused ? "blue" : "gray"} size="compact-xs"
+                            variant={r.paused ? "light" : "default"}
+                            size="xs"
+                            leftSection={r.paused ? <IconPlayerPlay size={14} /> : <IconPlayerPause size={14} />}
                             aria-label={`${r.paused ? "恢复" : "暂停"}审核者 ${i + 1}`}
                             onClick={() => setReviewer(i, { ...r, paused: !r.paused })}
                           >

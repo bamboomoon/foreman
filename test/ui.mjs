@@ -64,6 +64,16 @@ try {
     await wait(200);
   };
   const toggle = (label) => ev(`document.querySelector('[aria-label="${label}"]').click()`);
+  const checkReviewerButton = async (label) => {
+    const visible = await ev(`(() => {
+      const button = document.querySelector('button[aria-label="${label}"]');
+      if (!button?.offsetHeight) return false;
+      const style = getComputedStyle(button);
+      return style.backgroundColor !== "rgba(0, 0, 0, 0)" ||
+        (parseFloat(style.borderWidth) > 0 && style.borderColor !== "rgba(0, 0, 0, 0)");
+    })()`);
+    assert.ok(visible, `${label} 缺少可见的按钮底色或边框`);
+  };
   const fill = async (label, text) => {
     await ev(`(() => { const e = document.querySelector('[aria-label="${label}"]'); e.focus(); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), "value").set.call(e, ${JSON.stringify(text)}); e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
     await wait(150);
@@ -230,12 +240,14 @@ try {
     assert.deepEqual(reopenedTeam.reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
   });
   await step("全部暂停时跳过审核，自动审核开关不变", async () => {
+    await checkReviewerButton("暂停审核者 1");
     await click("暂停审核者 1");
     await see("审核者已全部暂停，将跳过审核");
     await click("保存");
     const paused = calls("saveTeam").at(-1)[2];
     assert.equal(paused.reviewEnabled, true);
     assert.equal(paused.reviewers[0].paused, true);
+    await checkReviewerButton("恢复审核者 1");
     assert.deepEqual(paused.reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
   });
   await step("新增审核者默认参与，暂停与恢复互不影响", async () => {
@@ -333,6 +345,12 @@ try {
   await step("深色", async () => {
     await ev(`[...document.querySelectorAll("input[type=radio]")].find((r) => r.value === "dark").click()`);
     await click("定时任务", "nav button");
+  });
+  await step("深色下审核者的暂停和恢复按钮", async () => {
+    await click("web", "nav button");
+    await click("审核", "[role=tab]");
+    await checkReviewerButton("暂停审核者 1");
+    await checkReviewerButton("恢复审核者 2");
   });
   await step("控制台没有报错", async () => assert.deepEqual(errors, []));
   socket.close();
