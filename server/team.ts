@@ -43,6 +43,11 @@ export function parseTeam(body: string): TeamState {
 
 const revisionOf = (body: string) => createHash("sha256").update(body.replaceAll("\r\n", "\n").trim()).digest("hex");
 
+// 认领记录只保存配置指纹，提示词留在团队设置中。显式排序以免字段顺序影响版本。
+export function developerVersion(d: Team["dev"]): string {
+  return revisionOf(JSON.stringify([d.model, d.thinking, d.mode, d.prompt, d.timeoutMinutes]));
+}
+
 export class TeamStore {
   private readonly dir: string;
 
@@ -78,7 +83,13 @@ export class TeamStore {
     const prev = before.status === "ready" ? before.values : undefined;
     const jobs = await completeJobs(values.jobs, prev?.jobs ?? [], issue === undefined ? undefined : createRecordIssue(forge), now);
     const triage = completeTriage(values.triage, prev?.triage, now);
-    const saved = { ...values, jobs, triage };
+    // 第一份历史配置也供升级前没有版本号的在途单使用。
+    const devHistory = [...(prev?.devHistory ?? values.devHistory)];
+    if (prev && developerVersion(prev.dev) !== developerVersion(values.dev)
+      && !devHistory.some((d) => developerVersion(d) === developerVersion(prev.dev))) {
+      devHistory.push(prev.dev);
+    }
+    const saved = { ...values, jobs, triage, devHistory };
     const body = renderTeam(saved);
     if (issue !== undefined) await forge.setIssueBody(issue, body);
     this.keep(repo, body);

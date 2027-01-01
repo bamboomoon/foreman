@@ -290,6 +290,10 @@ export class LocalSessions implements Sessions {
   async start(snapshot: Snapshot, launch: Launch): Promise<void> {
     const { place, git } = await this.synced(snapshot);
     if (launch.head !== undefined && (await git.head()) !== launch.head) throw new Error(`工作树还没停在待审提交 ${launch.head.slice(0, 7)}，下一轮再试`);
+    const { delta, head } = launch;
+    if (delta && head && (!/^[0-9a-f]{40,64}$/.test(delta.from) || !(await git.contains(head, delta.from)))) {
+      return this.launch(place, { ...launch, text: delta.fullText });
+    }
     await this.launch(place, launch);
   }
 

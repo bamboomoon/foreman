@@ -48,6 +48,7 @@ export function dependencyState(d: Dependency): "landed" | "ready" | "pending" |
 }
 
 export interface ClaimOffer {
+  developerVersion?: string;
   round: number;
   fresh: boolean;
   /** 触发它的标签的时间，也用来排队 */

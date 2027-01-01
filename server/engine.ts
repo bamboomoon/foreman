@@ -6,16 +6,24 @@ import type { Forge, Snapshot } from "./forge/forge.ts";
 import { isOurs } from "./forge/markers.ts";
 import { fixName, noteText, stopText } from "./forge/texts.ts";
 import { lastReport } from "./history.ts";
-import { progressOf } from "./journal.ts";
+import { progressOf, winners } from "./journal.ts";
 import type { Action, FlowSettings, Local, Ref, Task, Time } from "./model.ts";
 import { currentClaim, currentPr } from "./ownership.ts";
 import { Periodic } from "./periodic.ts";
 import { basePrompt, devPrompt, resultPrompt, reviewPrompt, reworkPrompt, tidyPrompt, verdictPrompt, type PromptContext } from "./prompts.ts";
 import { plan } from "./scheduler.ts";
-import type { Observed, Sessions } from "./sessions/sessions.ts";
+import type { Launch, Observed, Sessions } from "./sessions/sessions.ts";
 import { TriageRunner } from "./triage.ts";
 
+export interface Developer {
+  agent: FlowSettings["dev"];
+  timeout: Time;
+  prompt?: string;
+}
+
 export interface Project {
+  developers?: { active: string; legacy: Developer; versions: Map<string, Developer> };
+  reviewScope?: "incremental" | "full";
   repo: string;
   trunk: string;
   /** 设置页里改过的提示词，没改的用默认 */
@@ -441,7 +449,8 @@ export class Engine {
         continue;
       }
       await this.guard(item, async () => {
-        await item.project.forge.claim(item.ref, machine, offer);
+        const version = offer.fresh && item.project.developers?.active;
+        await item.project.forge.claim(item.ref, machine, version ? { ...offer, developerVersion: version } : offer);
         claimed.push(item);
       });
     }
@@ -460,6 +469,17 @@ export class Engine {
     return new Promise((resolve) => setTimeout(resolve, this.o.claimWait ?? CLAIM_WAIT));
   }
 
+  private developer({ project, snapshot }: Pick<Item, "project" | "snapshot">): Developer | undefined {
+    const { developers } = project;
+    if (!developers || currentClaim(snapshot.task)?.machine !== this.setup!.machine.id) return;
+    const first = winners(snapshot.task.claims).findLast((c) => c.fresh);
+    if (!first) return;
+    if (!first.developerVersion) return developers.legacy;
+    const dev = developers.versions.get(first.developerVersion);
+    if (!dev) throw new Error("找不到认领时的开发者配置，请检查团队设置历史");
+    return dev;
+  }
+
   /** 一步一步往前走，直到没事可做，或者要等 */
   private async advance(item: Item, granted: boolean, all: Item[]): Promise<void> {
     let before = "";
@@ -467,10 +487,11 @@ export class Engine {
       const { project, snapshot, observed } = item;
       const taskPaused = this.isTaskPaused(item);
       if (!taskPaused && this.pausedRoundOf(keyOf(item)) !== undefined) this.savePaused(keyOf(item), undefined);
+      const dev = this.developer(item);
       const actions = decide(snapshot.task, observed.local, {
         machine: this.setup!.machine.id,
         now: Date.now(),
-        settings: project.settings,
+        settings: dev ? { ...project.settings, dev: dev.agent, timeouts: { ...project.settings.timeouts, dev: dev.timeout } } : project.settings,
         granted,
         paused: this.setup!.pause === "all" || project.pause === "all",
         taskPaused,
@@ -555,11 +576,12 @@ export class Engine {
         return sessions.prepareBase(snapshot);
       case "start": {
         const { type: _type, prompt, ...launch } = action;
-        return sessions.start(snapshot, { ...launch, title: titleOf(action.key, task, action.reviewer), text: this.text(item, prompt, false, action) });
+        const title = titleOf(action.key, task, action.reviewer);
+        return sessions.start(snapshot, { ...launch, title, ...this.message(item, prompt, false, action) });
       }
       case "send": {
         const session = local.sessions.find((s) => s.id === action.session) ?? {};
-        return sessions.send(snapshot, action.session, action.key, this.text(item, action.prompt, true, { ...session, key: action.key }));
+        return sessions.send(snapshot, action.session, action.key, this.message(item, action.prompt, true, { ...session, key: action.key }).text);
       }
       case "resume":
         return sessions.resume(action.session);
@@ -572,7 +594,13 @@ export class Engine {
     }
   }
 
-  private text({ project, snapshot, observed }: Item, prompt: Extract<Action, { type: "start" }>["prompt"], resuming: boolean, { head, reviewer, key }: { head?: string; reviewer?: string; key?: string }): string {
+  private message(
+    item: Item,
+    prompt: Extract<Action, { type: "start" }>["prompt"],
+    resuming: boolean,
+    { head, reviewer, key }: { head?: string; reviewer?: string; key?: string },
+  ): Pick<Launch, "text" | "delta"> {
+    const { project, snapshot, observed } = item;
     const c: PromptContext = {
       repo: project.repo,
       words: project.forge.words,
@@ -584,21 +612,30 @@ export class Engine {
     const { reworks } = progressOf(snapshot.task);
     const { prompts } = project;
     switch (prompt) {
-      case "base": return basePrompt(c);
-      case "dev": return devPrompt(c, prompts.dev);
-      case "rework": return reworkPrompt(c, { cause: reworks.at(-1)!.cause, attempt: reworks.length }, prompts.rework);
+      case "base": return { text: basePrompt(c) };
+      case "dev": {
+        const dev = this.developer(item);
+        return { text: devPrompt(c, dev ? dev.prompt : prompts.dev) };
+      }
+      case "rework": return { text: reworkPrompt(c, { cause: reworks.at(-1)!.cause, attempt: reworks.length }, prompts.rework) };
       case "review":
       case "recheck":
       case "recheck-meta": {
         const isFallback = key?.split("/")[7] === "fallback";
         const template = (isFallback ? prompts.reviewerFallbacks?.[reviewer!] : undefined) ?? prompts.reviewers[reviewer!];
-        const priorReview = snapshot.task.pr!.verdicts.findLast((v) => v.reviewer === reviewer && v.head !== head)?.pass === false;
+        const pr = snapshot.task.pr!;
+        const prior = pr.verdicts.findLast((v) => v.reviewer === reviewer && v.head !== head);
         const recheck = prompt === "recheck-meta" ? "updated" : prompt === "recheck" ? "declined" : false;
-        return reviewPrompt(c, { head: head!, recheck, stacked: snapshot.task.pr!.stacked, priorReview }, template);
+        const options = { head: head!, recheck, stacked: pr.stacked, priorReview: prior?.pass === false } as const;
+        if (!prior || recheck || project.reviewScope === "full") return { text: reviewPrompt(c, options, template) };
+        return {
+          text: reviewPrompt(c, { ...options, deltaFrom: prior.head }, template),
+          delta: { from: prior.head, fullText: reviewPrompt(c, { ...options, unavailable: true }, template) },
+        };
       }
-      case "tidy": return tidyPrompt(c);
-      case "verdict": return verdictPrompt(head!);
-      case "result": return resultPrompt();
+      case "tidy": return { text: tidyPrompt(c) };
+      case "verdict": return { text: verdictPrompt(head!) };
+      case "result": return { text: resultPrompt() };
     }
   }
 

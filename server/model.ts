@@ -113,6 +113,7 @@ export interface Verdict {
 }
 
 export interface Claim {
+  developerVersion?: string;
   /** 平台的评论编号，递增 */
   id: number;
   machine: string;

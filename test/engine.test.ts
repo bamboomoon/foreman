@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import { Engine, type Project, type Setup } from "../server/engine.ts";
 import type { Forge, Snapshot } from "../server/forge/forge.ts";
 import { QUOTA_RESUME_BUFFER, type FlowSettings, type Local, type Task } from "../server/model.ts";
+import { developersOf, flowSettings } from "../server/setup.ts";
+import { teamSchema } from "../shared/settings.ts";
 import { currentClaim } from "../server/ownership.ts";
 import type { Sessions } from "../server/sessions/sessions.ts";
 
@@ -17,6 +19,7 @@ class World {
   tasks = new Map<string, Task>();
   locals = new Map<string, Local>();
   calls: string[] = [];
+  startedModels = new Map<string, string>();
   startedTexts = new Map<string, string>();
   /** 让某个调用失败 */
   broken = new Set<string>();
@@ -92,7 +95,8 @@ class World {
         this.call("base");
         this.locals.get(task.ref)!.workspace = { clean: true, base: "ready" };
       },
-      start: async ({ task }, { key, text }) => {
+      start: async ({ task }, { key, text, agent }) => {
+        this.startedModels.set(key, agent.model);
         this.call("start", key);
         this.startedTexts.set(key, text);
         assert.ok(text.length > 100);
@@ -118,6 +122,27 @@ const engine = (projects: Project[], { logs, ...setup }: Partial<Setup> & { logs
   new Engine({ load: async () => ({ machine: { id: "m", name: "机器" }, total: 2, pause: "off", incomplete: false, projects, ...setup }), claimWait: 0, log: (m) => logs?.push(m) });
 
 describe("调度循环", () => {
+  it("切换开发者后，已认领和旧版转交单保留原模型与提示词，新单使用新配置", async () => {
+    const w = new World();
+    const old = teamSchema.parse({ dev: { model: "a/old", prompt: "旧指令 {{task}}", timeoutMinutes: 20 } });
+    const next = teamSchema.parse({ dev: { model: "b/new", prompt: "新指令 {{task}}" }, devHistory: [old.dev] });
+    const first = w.queued(1);
+    w.broken.add("base");
+    await engine([w.project({ developers: developersOf(old), settings: flowSettings(old) })]).tick();
+    assert.equal(first.claims[0]?.developerVersion, developersOf(old).active);
+    w.broken.clear();
+    w.queued(2);
+    const legacy = w.queued(3);
+    legacy.claims.push({ id: 1, fresh: true, machine: "other", round: 1, since: 1 },
+      { id: 2, fresh: false, machine: "m", round: 2, since: 2 });
+    legacy.issue!.labels = { "auto:in-progress": 1 };
+    const project = w.project({ developers: developersOf(next), settings: flowSettings(next), prompts: { dev: next.dev.prompt, reviewers: {} } });
+    await engine([project], { total: 3 }).tick();
+    for (const [key, model, prompt] of [["issue:1/1/dev/0/0", "a/old", "旧指令"], ["issue:2/1/dev/0/0", "b/new", "新指令"], ["issue:3/2/dev/0/0", "a/old", "旧指令"]] as const) {
+      assert.equal(w.startedModels.get(key), model, key);
+      assert.ok(w.startedTexts.get(key)?.includes(prompt), key);
+    }
+  });
   it("从认领走到开会话，会话在跑时不再动", async () => {
     const w = new World();
     w.queued(1);
@@ -649,7 +674,7 @@ describe("调度循环", () => {
       labels: { "auto:pr": 1, "auto:reviewing": 1 }, ci: "passed", mergeable: "clean",
       verdicts: [
         { reviewer: "甲", head: "h1", pass: true },
-        { reviewer: "乙", head: "h1", pass: false },
+        { reviewer: "乙", head: "h0", pass: false },
       ],
       feedback: [],
     };
@@ -664,6 +689,13 @@ describe("调度循环", () => {
     await engine([project]).tick();
     const aText = [...w.startedTexts.entries()].find(([k]) => k.includes("/甲/"))?.[1];
     const bText = [...w.startedTexts.entries()].find(([k]) => k.includes("/乙/"))?.[1];
+    assert.match(aText!, /git diff h1 h2/);
+    assert.match(bText!, /git diff h0 h2/);
+    assert.doesNotMatch(bText!, /git diff origin/);
+    w.locals.get("issue:1")!.sessions = [];
+    w.startedTexts.clear();
+    await engine([{ ...project, reviewScope: "full" }]).tick();
+    assert.match([...w.startedTexts.values()][0]!, /git diff origin\/main\.\.\.h2/);
     assert.ok(aText && !aText.includes("再审说明"), "上一轮已通过的审核者不应收到再审说明");
     assert.ok(bText && bText.includes("再审说明"), "上一轮未通过的审核者应收到再审说明");
   });

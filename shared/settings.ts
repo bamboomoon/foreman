@@ -91,10 +91,16 @@ function migrateTeam(raw: unknown): unknown {
   return next;
 }
 
+const developer = agent.extend({ prompt, timeoutMinutes: minutes(60) });
+
 const teamBase = z.object({
   pause: pauseModeSchema.default("off"),
   trunk: z.string().trim().min(1, "要填基准分支").default("main"),
-  dev: agent.extend({ prompt, timeoutMinutes: minutes(60) }).default({ ...agy("gemini-4-neon", "high"), timeoutMinutes: 60 }),
+  // dev 始终是唯一启用项，也兼容旧设置。
+  inactiveDevs: z.array(developer).default([]),
+  devHistory: z.array(developer).default([]),
+  reviewScope: z.enum(["incremental", "full"]).default("incremental"),
+  dev: developer.default({ ...agy("gemini-4-neon", "high"), timeoutMinutes: 60 }),
   requireCi: z.boolean().default(true),
   ciGraceMinutes: minutes(30),
   fixConflicts: z.boolean().default(true),

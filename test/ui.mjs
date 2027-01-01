@@ -60,6 +60,7 @@ try {
     // 等弹出动画停下，不然会点偏
     await wait(250);
     const [x, y] = await ev(`(() => { const e = ${find}; e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    await until(`(${find})?.contains(document.elementFromPoint(${x}, ${y}))`, `${name} 被遮挡`);
     for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
     await wait(200);
   };
@@ -88,6 +89,8 @@ try {
       console.log(`失败  ${name}：${error.message}`);
     }
     if (shots) writeFileSync(join(shots, `${name}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    // 关闭已断言过的通知，避免多步累积遮住后续操作。
+    await ev(`document.querySelectorAll('[data-position="bottom-right"] .mantine-Notification-closeButton').forEach((button) => button.click())`);
   };
 
   await step("待处理的单子写明要决定什么", async () => {
@@ -222,12 +225,15 @@ try {
     assert.deepEqual(calls("saveTeam").at(-1)[2].reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
   });
   await step("审核可独立关闭且保留已配置的审核者", async () => {
+    await click("再审范围", "input");
+    await click("全量审核", "[role=option]");
     await toggle("自动审核");
     await see("已关闭，以下 1 个审核者配置已保留");
     await see("已独立设置");
     await click("保存");
     await see("已保存");
     const closedTeam = calls("saveTeam").at(-1)[2];
+    assert.equal(closedTeam.reviewScope, "full");
     assert.equal(closedTeam.reviewEnabled, false);
     assert.equal(closedTeam.reviewers.length, 1);
     assert.deepEqual(closedTeam.reviewers[0].fallback, { model: "claude/sonnet", prompt: "备用独立规范 {{task}}" });
@@ -275,6 +281,21 @@ try {
     await click("保存");
     await see("已保存");
     assert.deepEqual(calls("saveTeam").at(-1)[2].dev, { model: "claude/sonnet", timeoutMinutes: 60 });
+  });
+  await step("切换开发者保留旧配置，删除备选不影响启用项", async () => {
+    await click("添加开发者");
+    await fill("备选开发者 1超时", "35");
+    await blur();
+    await click("启用备选开发者 1");
+    await click("保存");
+    await see("已保存");
+    const saved = calls("saveTeam").at(-1)[2];
+    assert.equal(saved.dev.timeoutMinutes, 35);
+    assert.deepEqual(saved.inactiveDevs, [{ model: "claude/sonnet", timeoutMinutes: 60 }]);
+    await click("删除备选开发者 1");
+    await click("保存");
+    assert.deepEqual(calls("saveTeam").at(-1)[2].inactiveDevs, []);
+    assert.equal(calls("saveTeam").at(-1)[2].dev.timeoutMinutes, 35);
   });
   await step("填错不能保存", async () => {
     await fill("超时", "");

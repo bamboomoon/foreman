@@ -7,7 +7,7 @@ import { createSettingsIssue, inspect } from "../server/admin.ts";
 import type { Forge } from "../server/forge/forge.ts";
 import { repoIn } from "../server/git.ts";
 import { reviewPrompt, type PromptContext } from "../server/prompts.ts";
-import { flowSettings, Loader } from "../server/setup.ts";
+import { developersOf, flowSettings, Loader } from "../server/setup.ts";
 import { parseTeam, renderTeam, TeamStore } from "../server/team.ts";
 import { BLANK_TEMPLATE, JOB_TEMPLATES, unknownJobPlaceholders } from "../shared/jobs.ts";
 import { DEFAULT_PROMPTS, DEFAULT_TRIAGE_PROMPT, FIXED, FIXED_TRIAGE, fill, unknownPlaceholders, unknownTriagePlaceholders } from "../shared/prompts.ts";
@@ -105,6 +105,8 @@ describe("提示词", () => {
     assert.match(second, /再审说明/);
     const recheck = reviewPrompt(ctx, { head: "abc", recheck: true, stacked: false, priorReview: true });
     assert.match(recheck, /复审说明/);
+    assert.doesNotMatch(recheck, /git diff/);
+    assert.match(reviewPrompt(ctx, { head: "abc", recheck: false, stacked: false, unavailable: true }), /历史已改写.*git diff origin\/main/);
     const recheckMeta = reviewPrompt(ctx, { head: "abc", recheck: "updated", stacked: false, priorReview: true });
     assert.match(recheckMeta, /处理会话已回复完成/);
   });
@@ -164,6 +166,26 @@ describe("团队设置", () => {
     assert.equal(saved.status, "saved");
     assert.deepEqual(await mine.save("o/r", 1, f, revision, team({ trunk: "x" })), { status: "conflict" });
     assert.match(bodies[1]!, /"pause": "all"/);
+  });
+  it("旧设置自动兼容，切换和编辑后其他机器仍能找回原开发者，来回切换不重复存储", async () => {
+    const initial = team({ dev: { model: "a/one", thinking: "high", mode: "ask", prompt: "原配置", timeoutMinutes: 17 } });
+    assert.deepEqual(initial.inactiveDevs, []);
+    assert.equal(initial.reviewScope, "incremental");
+    const f = forge({ 1: renderTeam(initial) });
+    const store = new TeamStore(dataDir());
+    const edited = { ...initial.dev, prompt: "更新后的配置" };
+    for (const dev of [edited, initial.dev, edited]) {
+      const { revision } = await store.read("o/r", 1, f);
+      await store.save("o/r", 1, f, revision, { ...initial, dev });
+    }
+    const remote = await new TeamStore(dataDir()).read("o/r", 1, f);
+    assert.equal(remote.status, "ready");
+    assert.equal(remote.values.devHistory.length, 2);
+    const current = developersOf(remote.values);
+    assert.deepEqual(current.versions.get(developersOf(initial).active), current.legacy);
+    assert.equal(current.legacy.timeout, 17 * 60000);
+    assert.equal(current.legacy.prompt, "原配置");
+    assert.equal(current.versions.get(current.active)?.prompt, "更新后的配置");
   });
   it("新建设置 Issue 沿用本机的设置", async () => {
     const teams = new TeamStore(dataDir());

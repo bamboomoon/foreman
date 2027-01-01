@@ -6,10 +6,17 @@ import type { Agent, FlowSettings } from "./model.ts";
 import type { Records } from "./records.ts";
 import { LocalSessions } from "./sessions/local.ts";
 import type { Sessions } from "./sessions/sessions.ts";
-import type { TeamStore } from "./team.ts";
+import { developerVersion, type TeamStore } from "./team.ts";
 import type { Tool } from "./tools/tool.ts";
 
 const MINUTE = 60_000;
+
+export function developersOf(team: Team): NonNullable<Project["developers"]> {
+  const versions = new Map([...team.devHistory, team.dev].map((d) => [
+    developerVersion(d), { agent: agentOf(d), timeout: d.timeoutMinutes * MINUTE, prompt: d.prompt },
+  ]));
+  return { active: developerVersion(team.dev), legacy: versions.values().next().value!, versions };
+}
 
 export function flowSettings(team: Team): FlowSettings {
   const { dev, reviewers, rework, requireCi, fixConflicts, fixAttempts, reviewInParallel, retries, asks, archive, ciGraceMinutes } = team;
@@ -104,6 +111,8 @@ export class Loader {
         dryRun: entry.mode !== "on",
         pause: team.pause,
         settings: flowSettings(team),
+        developers: developersOf(team),
+        reviewScope: team.reviewScope,
         triage: team.triage,
         joinTriage: entry.triage,
         jobs: team.jobs,

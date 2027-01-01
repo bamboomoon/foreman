@@ -81,7 +81,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
   const checked = teamSchema.safeParse(draft);
   const errors = new Map(checked.success ? [] : checked.error.issues.toReversed().map((i) => [i.path.join("."), i.message]));
   const set = (change: Partial<Team>) => setDraft((d) => ({ ...d, ...change }));
-  const { dev, reviewers, rework } = draft;
+  const { dev, inactiveDevs, reviewers, rework } = draft;
   const review = reviewStatus(draft);
   const setRework = (change: Partial<Team["rework"]>) => set({ rework: { ...rework, ...change } });
   const setReviewer = (at: number, reviewer: Team["reviewers"][number]) => set({ reviewers: replace(reviewers, at, reviewer) });
@@ -190,7 +190,7 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
           styles={{ list: { display: "flex", flexDirection: "column" }, tabLabel: { textAlign: "left" } }}
         >
           <Tabs.List className="flow-tabs-list">
-            {step("开发", agentText(dev), ["dev", "trunk", "retries", "asks"])}
+            {step("开发", agentText(dev), ["dev", "inactiveDevs", "trunk", "retries", "asks"])}
             {step("CI 和冲突", draft.requireCi ? "必须通过" : "不要求", ["ci", "fixAttempts"])}
             {step("审核", review.note, ["reviewEnabled", "reviewers"])}
             {step("修改", rework.enabled ? `最多 ${rework.rows.length} 次` : "关闭", ["rework"])}
@@ -204,11 +204,30 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
             <div style={{ maxWidth: 740, width: "100%", margin: "0 auto", padding: "24px 28px 40px" }}>
               <Tabs.Panel value="开发">
                 <Stack gap={16}>
-                  <Panel title="模型与指令">
-                    <Setting label="模型" error={errors.get("dev.model")}><AgentPicker name="开发" value={agentOf(dev)} onChange={(a) => set({ dev: withAgent(dev, a) })} /></Setting>
-                    <Setting label="超时" hint="这么久没有动静就停掉" error={errors.get("dev.timeoutMinutes")}><Count label="超时" unit="分钟" value={dev.timeoutMinutes} onChange={(timeoutMinutes) => set({ dev: { ...dev, timeoutMinutes } })} /></Setting>
-                    <Prompt step="dev" value={dev.prompt} error={errors.get("dev.prompt")} onChange={(prompt) => set({ dev: withPrompt(dev, prompt) })} />
-                  </Panel>
+                  <Text size="sm" c="dimmed">启用另一位开发者会自动停用当前开发者。保存后只影响新认领的单子，进行中的单子沿用原配置。</Text>
+                  {[dev, ...inactiveDevs].map((d, i) => {
+                    const path = i === 0 ? "dev" : `inactiveDevs.${i - 1}`;
+                    const name = i === 0 ? "开发" : `备选开发者 ${i}`;
+                    const update = (next: Team["dev"]) => set(i === 0 ? { dev: next } : { inactiveDevs: replace(inactiveDevs, i - 1, next) });
+                    return (
+                      <Panel key={path} title={i === 0 ? "当前开发者" : name}
+                        action={i === 0 ? <Badge color="teal" variant="light">已启用</Badge> : (
+                          <Row gap={8}>
+                            <Button size="xs" variant="light" aria-label={`启用${name}`}
+                              onClick={() => set({ dev: d, inactiveDevs: replace(inactiveDevs, i - 1, dev) })}>启用</Button>
+                            <ActionIcon size="sm" color="gray" variant="subtle" aria-label={`删除${name}`}
+                              onClick={() => set({ inactiveDevs: inactiveDevs.filter((_, k) => k !== i - 1) })}>
+                              <IconTrash size={15} />
+                            </ActionIcon>
+                          </Row>
+                        )}>
+                        <Setting label="模型" error={errors.get(`${path}.model`)}><AgentPicker name={name} value={agentOf(d)} onChange={(a) => update(withAgent(d, a))} /></Setting>
+                        <Setting label="超时" hint="这么久没有动静就停掉" error={errors.get(`${path}.timeoutMinutes`)}><Count label={i === 0 ? "超时" : `${name}超时`} unit="分钟" value={d.timeoutMinutes} onChange={(timeoutMinutes) => update({ ...d, timeoutMinutes })} /></Setting>
+                        <Prompt step="dev" value={d.prompt} error={errors.get(`${path}.prompt`)} onChange={(prompt) => update(withPrompt(d, prompt))} />
+                      </Panel>
+                    );
+                  })}
+                  <Button variant="default" leftSection={<IconPlus size={14} />} onClick={() => set({ inactiveDevs: [...inactiveDevs, { ...dev }] })}>添加开发者</Button>
                   <Panel title="分支与容错">
                     <Setting label="基准分支" hint="从它开始开发，PR 最后也合入它" error={errors.get("trunk")}><TextInput aria-label="基准分支" size="sm" w={180} value={draft.trunk} onChange={(e) => set({ trunk: e.currentTarget.value })} /></Setting>
                     <Setting label="无结果追问" hint="会话结束但没按格式给出结果时，在原会话里最多追问几次" error={errors.get("asks")}><Count label="无结果追问" unit="次" value={draft.asks} onChange={(asks) => set({ asks })} /></Setting>
@@ -239,6 +258,11 @@ function Flow({ loaded, reloadTeam, ...props }: Props & { loaded: Ready; reloadT
                   >
                     <Setting label="自动审核" sub={review.sub}>
                       <Switch aria-label="自动审核" checked={draft.reviewEnabled} onChange={(e) => set({ reviewEnabled: e.currentTarget.checked })} />
+                    </Setting>
+                    <Setting label="再审范围" sub="首次审核始终检查整个 PR。增量审核只核对上次阻塞项和此后的改动及回归。">
+                      <Select aria-label="再审范围" w={150} allowDeselect={false} value={draft.reviewScope}
+                        data={[{ value: "incremental", label: "增量审核" }, { value: "full", label: "全量审核" }]}
+                        onChange={(v) => { if (v === "incremental" || v === "full") set({ reviewScope: v }); }} />
                     </Setting>
                     {reviewers.length > 1 ? (
                       <Setting label="同时审核" hint="关掉就一个审完再审下一个。参与审核的人都通过才算过">

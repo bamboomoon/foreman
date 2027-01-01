@@ -26,6 +26,8 @@ export interface Launch {
   fallbackReason?: "quota" | "failed";
   title: string;
   text: string;
+  /** 同步工作树后才能验证上次审核提交是否仍在历史中。 */
+  delta?: { from: string; fullText: string };
 }
 
 /** 定时任务的一次运行，记在本机记录里；任务后来改了或删了，也能靠它收尾 */

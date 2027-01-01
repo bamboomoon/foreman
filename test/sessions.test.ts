@@ -58,7 +58,9 @@ class FakeTool implements Tool {
   async entries(session: string) {
     return [...this.get(session).log];
   }
-  async start(place: string, { id, agent, title }: { id: string; agent: Agent; title: string }) {
+  lastPrompt = "";
+  async start(place: string, { id, agent, title, text }: { id: string; agent: Agent; title: string; text: string }) {
+    this.lastPrompt = text;
     const session = this.add(place, title, agent.model);
     this.message(session, id);
     if (this.loseReply) throw new Error("没等到答复");
@@ -152,6 +154,17 @@ describe("本机会话", () => {
     ({ local } = await s.read(snapshot()));
     assert.equal(local.sessions[0]!.state, "ended");
     assert.deepEqual(local.sessions[0]!.turns[0]!.outcome, { kind: "finished" });
+  });
+
+  it("工作树同步后核验增量起点，无法比较时改发全量提示词", async () => {
+    const s = await begun();
+    const head = sh(tool.open_[0]!.dir, "rev-parse", "HEAD");
+    for (const from of [head, "0".repeat(40)]) {
+      await s.start(snapshot(), dev(`issue:1/1/review/0/${head}/first/${from}/0`, {
+        role: "review", head, text: "增量", delta: { from, fullText: "全量" },
+      }));
+      assert.equal(tool.lastPrompt, from === head ? "增量" : "全量");
+    }
   });
 
   it("审核会话的角色、审核者和待审提交都认得出", async () => {
