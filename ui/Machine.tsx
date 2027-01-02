@@ -1,6 +1,7 @@
 /** 一个项目在这台电脑上怎么跑，以及设置 Issue */
 import { Alert, Button, Group as Row, NumberInput, Select, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
-import { IconFileCode } from "@tabler/icons-react";
+import { notifications } from "@mantine/notifications";
+import { IconFileCode, IconFolder } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import type { DesktopState } from "../shared/desktop.ts";
 import { trialText } from "../shared/format.ts";
@@ -32,6 +33,14 @@ export function Machine({ project, state, reload, locked = false }: { project: P
   const parsedTimeout = typeof scriptTimeout === "number" ? scriptTimeout : parseInt(String(scriptTimeout).trim(), 10) || undefined;
   const scriptDirty = script !== (project.postCreateScript ?? "") || parsedTimeout !== project.postCreateTimeoutMinutes;
   const timeoutInvalid = String(scriptTimeout).trim() !== "" && (parsedTimeout === undefined || parsedTimeout <= 0);
+  const changeDir = () =>
+    void run(async () => {
+      const dir = await api.pickFolder();
+      if (!dir || dir === project.dir) return;
+      await api.setProjectDir(repo, dir);
+      await reload();
+      notifications.show({ message: "已更新代码目录", color: "teal" });
+    });
   const pickScript = () =>
     void run(async () => {
       const command = await api.pickScript(repo);
@@ -55,7 +64,11 @@ export function Machine({ project, state, reload, locked = false }: { project: P
       {mode === "dry" ? <Alert radius="md" color={trial.tone === "danger" ? "red" : "blue"}>{trial.text}</Alert> : problem ? <Alert radius="md" color="red">{problem}</Alert> : null}
 
       <Panel title="本机运行">
-        <Setting label="代码目录" sub={project.dir}>{null}</Setting>
+        <Setting label="代码目录" sub={project.dir}>
+          <Button size="xs" variant="default" leftSection={<IconFolder size={14} />} disabled={busy} onClick={changeDir}>
+            更换目录
+          </Button>
+        </Setting>
         <Setting label="运行方式" hint="只读试跑：只读一遍并写出启用后会做什么，不做任何修改">
           <Select aria-label="运行方式" size="sm" w={140} data={MODES} value={mode} allowDeselect={false} disabled={busy} onChange={(v) => { if (v && v !== mode) act(() => api.setMode(repo, v as ProjectEntry["mode"])); }} />
         </Setting>

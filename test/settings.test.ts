@@ -199,8 +199,9 @@ describe("团队设置", () => {
 });
 
 describe("每轮读设置", () => {
+  const repoDir = dataDir();
   const setup = (f: Forge, log: string[] = []) => new Loader({ machineId: "m", hostname: "主机", teams: new TeamStore(dataDir()), log: (m) => log.push(m), forge: () => f, sessions: () => ({}) as never });
-  const machine = (mode: string, issue?: number) => machineSchema.parse({ projects: [{ repo: "o/r", dir: "/x", mode, ...(issue && { issue }) }] });
+  const machine = (mode: string, issue?: number, dir = repoDir) => machineSchema.parse({ projects: [{ repo: "o/r", dir, mode, ...(issue && { issue }) }] });
 
   it("设置 Issue 改坏时沿用上次有效的，并提醒一次；改好后恢复", async () => {
     const bodies: Record<number, string> = { 1: renderTeam(team({ trunk: "a", pause: "all" })) };
@@ -217,6 +218,21 @@ describe("每轮读设置", () => {
     bodies[1] = renderTeam(team({ trunk: "b", pause: "drain" }));
     const loaded = await loader.load(machine("on", 1));
     assert.deepEqual([loaded.projects[0]!.trunk, loaded.projects[0]!.pause], ["b", "drain"]);
+    assert.equal(loader.problems.size, 0);
+  });
+  it("本地目录不存在时标出问题并停止加载，换回有效目录后恢复", async () => {
+    const bodies: Record<number, string> = { 1: renderTeam(team()) };
+    const log: string[] = [];
+    const loader = setup(forge(bodies), log);
+    const missing = join(repoDir, "moved-away");
+    const first = await loader.load(machine("on", 1, missing));
+    assert.deepEqual([first.projects.length, first.incomplete], [0, true]);
+    assert.match(loader.problems.get("o/r")!, /本机没有这个目录/);
+    await loader.load(machine("on", 1, missing));
+    assert.equal(log.length, 1);
+
+    const recovered = await loader.load(machine("on", 1, repoDir));
+    assert.deepEqual([recovered.projects.length, recovered.incomplete], [1, false]);
     assert.equal(loader.problems.size, 0);
   });
   it("从没读到过有效设置的项目不处理，也不能当作没有单", async () => {

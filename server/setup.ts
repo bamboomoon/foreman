@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { activeReviewers, type AgentChoice, type Machine, type ProjectEntry, type Team } from "../shared/settings.ts";
 import type { Project, Setup } from "./engine.ts";
 import type { Forge } from "./forge/forge.ts";
@@ -96,6 +97,10 @@ export class Loader {
   private async project(entry: ProjectEntry): Promise<Project | undefined> {
     const { repo, dir, limit } = entry;
     try {
+      if (!(await stat(dir).catch(() => undefined))?.isDirectory()) {
+        this.report(repo, `本机没有这个目录：${dir}，请在项目本机设置里更换代码目录`);
+        return undefined;
+      }
       const { team, problem } = await this.team(entry);
       if (problem) this.report(repo, `团队设置读不出来，${team ? "沿用上次有效的" : "先不处理这个项目"}：${problem}`);
       if (!team) return undefined;

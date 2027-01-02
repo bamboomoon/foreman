@@ -196,9 +196,14 @@ try {
     await see("已删除工作区（已保留分支 auto/issue-4）");
     assert.deepEqual(calls("removeWorktree").at(-1), ["wt-done"]);
   });
-  await step("项目本机配置 Worktree 创建后脚本（支持 UI 选择与手动录入）并保存", async () => {
+  await step("项目本机支持更换代码目录与配置 Worktree 创建后脚本并保存", async () => {
     await click("web", "nav button");
     await click("本机", "[role=tab]");
+    await see("/code/web");
+    await click("更换目录");
+    await see("已更新代码目录");
+    await see("/code/web-renamed");
+    assert.deepEqual(calls("setProjectDir").at(-1), ["o/web", "/code/web-renamed"]);
     await click("选择脚本");
     await until(`document.querySelector('[aria-label="Worktree 创建后执行脚本"]').value === 'sh "$FOREMAN_REPO_DIR/scripts/setup-worktree.sh"'`, "没填入选择的脚本");
     assert.deepEqual(calls("pickScript").at(-1), ["o/web"]);

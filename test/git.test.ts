@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Git } from "../server/git.ts";
+import { run } from "../server/run.ts";
 
 let root: string;
 let mine: string;
@@ -119,5 +120,21 @@ describe("合成前置分支", () => {
     assert.equal(await git.contains(head, a.commit), true);
     assert.equal(await git.contains(head, b.commit), false);
     assert.equal(await git.contains(head, c.commit), true);
+  });
+});
+
+describe("命令报错", () => {
+  it("工作目录不存在或不是目录时明确报错，不误报成找不到命令", async () => {
+    const missing = join(root, "does-not-exist");
+    await assert.rejects(new Git(missing).remoteHead("main"), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /工作目录不存在/);
+      assert.doesNotMatch(error.message, /spawn git ENOENT/);
+      return true;
+    });
+    const file = join(root, "plain-file");
+    writeFileSync(file, "x");
+    await assert.rejects(new Git(file).remoteHead("main"), /工作目录不是目录/);
+    await assert.rejects(run("foreman-definitely-nonexistent-cmd-12345", [], { cwd: mine }), /ENOENT/);
   });
 });

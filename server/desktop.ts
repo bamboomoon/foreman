@@ -5,7 +5,7 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { desktopSchema, type Api, type DesktopSettings, type DesktopState, type WorktreeItem, type WorktreeStage } from "../shared/desktop.ts";
 import { activeReviewers, firstError, type ProjectEntry, type Team } from "../shared/settings.ts";
-import { createSettingsIssue, inspect } from "./admin.ts";
+import { createSettingsIssue, inspect, inspectDir } from "./admin.ts";
 import { Engine } from "./engine.ts";
 import type { Forge } from "./forge/forge.ts";
 import { Git } from "./git.ts";
@@ -235,6 +235,20 @@ export class Desktop implements Handlers {
     this.teams.init(repo, trunk);
     await this.saveProjects([...this.settings.machine.projects, { repo, dir, mode: "off", jobs: true, triage: true }]);
     return { repo };
+  }
+
+  async setProjectDir(repo: string, dir: string): Promise<void> {
+    if (this.broken) throw new Error(this.broken);
+    const entry = this.entry(repo);
+    const local = await inspectDir(dir, repo);
+    if (!local.ok) throw new Error(local.problem);
+    this.loader.problems.delete(repo);
+    if (entry.dir === dir) {
+      this.o.changed?.();
+      void this.tick();
+      return;
+    }
+    await this.saveEntry({ ...entry, dir });
   }
 
   async setMode(repo: string, mode: ProjectEntry["mode"]): Promise<void> {

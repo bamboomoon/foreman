@@ -108,6 +108,36 @@ describe("客户端后台", () => {
     const { mode, issue } = (await d.state()).settings.machine.projects[0]!;
     assert.deepEqual([mode, issue], ["on", 5]);
   });
+  it("代码目录移动后可更换为同一仓库的新目录，目录不对时拒绝", async () => {
+    const d = host();
+    await d.addProject(repo);
+    bodies.set(8, renderTeam(team));
+    await d.useIssue("o/r", 8);
+    await d.setMode("o/r", "on");
+
+    const moved = join(root, "repo-renamed");
+    execFileSync("git", ["init", "-q", moved]);
+    execFileSync("git", ["-C", moved, "remote", "add", "origin", "https://github.com/o/r.git"]);
+    const other = join(root, "other-repo");
+    execFileSync("git", ["init", "-q", other]);
+    execFileSync("git", ["-C", other, "remote", "add", "origin", "https://github.com/o/other.git"]);
+    const plain = join(root, "plain-dir");
+    mkdirSync(plain);
+
+    // 原目录消失后，tick 会把问题挂到 state.problems
+    rmSync(repo, { recursive: true, force: true });
+    await d.tick();
+    assert.match((await d.state()).problems[0]?.message ?? "", /本机没有这个目录/);
+
+    await assert.rejects(d.setProjectDir("o/r", join(root, "missing")), /本机没有这个目录/);
+    await assert.rejects(d.setProjectDir("o/r", plain), /不是 git 仓库/);
+    await assert.rejects(d.setProjectDir("o/r", other), /不是 o\/r/);
+    assert.equal((await d.state()).settings.machine.projects[0]!.dir, repo);
+
+    await d.setProjectDir("o/r", moved);
+    assert.equal((await d.state()).settings.machine.projects[0]!.dir, moved);
+    assert.deepEqual((await d.state()).problems, []);
+  });
   it("只认真正的设置 Issue", async () => {
     const d = host();
     await d.addProject(repo);

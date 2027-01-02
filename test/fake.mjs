@@ -78,6 +78,10 @@ const writes = {
   removeWorktree: (id) => {
     worktrees = worktrees.filter((w) => w.id !== id);
   },
+  pickFolder: () => "/code/web-renamed",
+  setProjectDir: (repo, dir) => {
+    settings = { ...settings, machine: { ...settings.machine, projects: settings.machine.projects.map((p) => (p.repo === repo ? { ...p, dir } : p)) } };
+  },
   pickScript: () => 'sh "$FOREMAN_REPO_DIR/scripts/setup-worktree.sh"',
   command: (_repo, ref, cmd) => {
     if (cmd === "approve") {

@@ -77,6 +77,7 @@ export interface Api {
   refresh(): Promise<void>;
   saveSettings(settings: DesktopSettings): Promise<void>;
   addProject(dir: string): Promise<{ repo: string }>;
+  setProjectDir(repo: string, dir: string): Promise<void>;
   setMode(repo: string, mode: ProjectEntry["mode"]): Promise<void>;
   createIssue(repo: string): Promise<{ issue: number }>;
   useIssue(repo: string, issue: number): Promise<void>;
@@ -107,7 +108,7 @@ export interface Api {
 
 /** 界面能调用的，主进程只认这些名字 */
 export const API: (keyof Api)[] = [
-  "state", "refresh", "saveSettings", "addProject", "setMode", "createIssue", "useIssue", "readTeam", "saveTeam", "models",
+  "state", "refresh", "saveSettings", "addProject", "setProjectDir", "setMode", "createIssue", "useIssue", "readTeam", "saveTeam", "models",
   "worktrees", "removeWorktree",
   "command", "setTaskPaused", "resumeQuota", "clearQuota", "answer", "choose", "runJob", "openSession", "openWorkspace", "openFolder", "openExternal", "pickFolder", "pickScript", "loginItem", "setLoginItem",
 ];
