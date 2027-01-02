@@ -40,6 +40,7 @@ describe("分诊查询", () => {
     const done = node({ number: 2, labels: { nodes: [{ name: "bug" }, { name: "auto:bug-triaged" }] } });
     const record = { decision: "queue", severity: "p1", at: 10, triggerAt: 1, machine: "m", autoQueued: true };
     old.comments.nodes.push(comment(1, ignored("triage", record, "已核查")));
+    old.comments.nodes.push(comment(8_000_000_001, ignored("triage-claim", { machine: "m", triggerAt: 2 }, "认领")));
     Object.assign(gh, {
       query: async (query: string, _args: string, vars: { after?: string | null; number?: number }) => {
         if (vars.number === 1) return { issue: old };
@@ -54,6 +55,7 @@ describe("分诊查询", () => {
     assert.deepEqual(rows.map((c) => c.number), [2, 1]);
     assert.equal(rows[0]!.labels["auto:bug-triaged"], 0);
     assert.equal(rows[1]!.triage[0]?.decision, "queue");
+    assert.deepEqual(rows[1]!.claims, [{ id: 8_000_000_001, machine: "m", triggerAt: 2 }]);
     assert.deepEqual(await gh.triageCandidates(["bug"], 1), [rows[1]]);
     assert.equal(await gh.triageDailyCount(5), 1);
   });

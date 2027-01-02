@@ -46,6 +46,8 @@ flowchart LR
 
 ### Bug 自动分诊流程（可选）
 
+每批默认处理 20 张 Issue，可设为 1–20 张。同批共用一个只读会话，逐张写回结论，只重试缺项。完成后从剩余未分诊的单中取下一页。工作树归档后，Alma 会将分诊和定时任务（含每日 QA）的会话归回原项目。
+
 ```mermaid
 flowchart LR
     classDef human stroke-dasharray: 5 5,stroke-width: 2px

@@ -85,6 +85,18 @@ describe("会话记录", () => {
     const bad = read([ask("f:a"), reply('{"decision":"unknown","severity":"p0"}')], { role: "triage" }).turns[0]!;
     assert.deepEqual(bad.outcome, { kind: "malformed" });
   });
+  it("批量分诊独立解析每行，重复编号、缺少报告和无效等级只影响对应单", () => {
+    const verdict = { issue: 2, decision: "ask", severity: "p2", report: "可见偏差 {x}" };
+    const lines = [{ ...verdict, issue: 1 }, verdict, { ...verdict, issue: 1, decision: "skip" },
+      { ...verdict, issue: 3, severity: "bad" }, { ...verdict, issue: 4, report: "" }].map((v) => JSON.stringify(v));
+    lines.push("{未写完");
+    const turn = read([ask("f:a"), reply(lines.join("\n"))], { role: "triage" }).turns[0]!;
+    assert.deepEqual(turn.outcome, { kind: "triageBatch", results: [verdict] });
+    const interrupted = read([ask("f:a"), reply(lines.join("\n")), { type: "error", at: AT + 2, text: "断网" }], { role: "triage" });
+    assert.deepEqual(interrupted.turns[0]!.outcome, turn.outcome);
+    const invalid = read([ask("f:a"), reply('{"issue":"5","decision":"queue","severity":"p0"}')], { role: "triage" });
+    assert.equal(invalid.turns[0]!.outcome?.kind, "malformed");
+  });
   it("结论只认结尾那段，正文里的 JSON 和代码不算", () => {
     assert.equal(lastJson("函数写成 { return a } 就行"), undefined);
     assert.equal(lastJson('格式是 {"pass":true}，我还没审完'), undefined);

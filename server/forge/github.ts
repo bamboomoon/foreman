@@ -71,6 +71,13 @@ function entryLabelsOf(node: Commented & { timelineItems: Nodes<TimelineEvent> }
   return result;
 }
 
+function triageClaimsIn(comments: { id: number; body: string }[]): TriageClaim[] {
+  return comments.flatMap(({ id, body }) => {
+    const data = readMarker<Omit<TriageClaim, "id">>(body, "triage-claim");
+    return data ? [{ ...data, id }] : [];
+  });
+}
+
 export function triageIn(comments: Comment[]): TriageRecord[] {
   return comments.flatMap((c) => {
     const data = readMarker<Omit<TriageRecord, "report">>(c.body, "triage");
@@ -413,6 +420,7 @@ export class GitHub implements Forge {
         entryLabels: entryLabelsOf(node, labels),
         labels: labelsOf(node),
         triage: triageIn(node.comments.nodes),
+        claims: triageClaimsIn(node.comments.nodes.map((c) => ({ id: c.databaseId, body: c.body }))),
         ...(retriage !== undefined && Number.isFinite(retriage) && { retriageAt: retriage }),
         internal: isInternalIssue(node.body),
       });
@@ -432,10 +440,7 @@ export class GitHub implements Forge {
   }
 
   async triageClaims(number: number): Promise<TriageClaim[]> {
-    return (await this.comments(number)).flatMap(({ id, body }) => {
-      const data = readMarker<Omit<TriageClaim, "id">>(body, "triage-claim");
-      return data ? [{ ...data, id }] : [];
-    });
+    return triageClaimsIn(await this.comments(number));
   }
 
   async claimTriage(number: number, machine: { id: string; name: string }, triggerAt: Time, text: string): Promise<void> {

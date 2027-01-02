@@ -123,18 +123,20 @@ export function tidyPrompt(c: PromptContext): string {
   );
 }
 
-export function triagePrompt(o: { repo: string; issue: number; trunk: string; cli: string }, template = DEFAULT_TRIAGE_PROMPT): string {
+export function triagePrompt(o: { repo: string; issues: number[]; batch: boolean; trunk: string; cli: string }, template = DEFAULT_TRIAGE_PROMPT): string {
+  const task = `对 ${o.repo} 的 Issue ${o.issues.map((n) => "#" + n).join("、")} 做自动 Bug 分诊。`;
   return join(
+    template.includes("{{task}}") ? "" : task,
     fillTriage(template, {
-      task: `对 ${o.repo} 的 Issue #${o.issue} 做自动 Bug 分诊。`,
+      task,
       repo: o.repo,
-      issue: String(o.issue),
+      issue: o.issues.join(", "),
       trunk: o.trunk,
     }),
-    triageRules(o.cli),
+    triageRules(o.cli, o.batch),
   );
 }
 
-export function triageFormatPrompt(): string {
-  return `你上一轮没有按格式给出分诊结论，可能中途被中断了。如果还没核查完，请在当前进度上继续完成；如果已经核查完，请按格式输出分诊报告和结论 JSON。\n\n${triageFormat()}`;
+export function triageFormatPrompt(issues: number[], batch: boolean): string {
+  return `仅补充以下尚无有效结论的 Issue：${issues.map((n) => "#" + n).join("、")}。请完成核查并按格式给出结论。\n\n${triageFormat(batch)}`;
 }

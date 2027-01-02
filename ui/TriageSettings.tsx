@@ -65,6 +65,9 @@ export function TriageSettings({
             onChange={(labels) => set({ labels: labels.map((l) => l.trim()).filter(Boolean) })}
           />
         </Setting>
+        <Setting label="每批分诊数量" hint="同一项目每批共用一个只读会话，逐张给出结论。每批最多 20 张，结束后继续下一批。" error={errors.get("triage.batchSize")}>
+          <Count label="每批分诊数量" unit="张" value={triage.batchSize} onChange={(batchSize) => set({ batchSize })} />
+        </Setting>
         <Setting label="每日自动放行上限" hint="全队按所选时区自然日计算，超出上限的高价值单自动转为待你拍板" error={errors.get("triage.dailyLimit") ?? errors.get("triage.timezone")}>
           <Row gap={8} wrap="nowrap">
             <Count label="每日自动放行上限" unit="张" value={triage.dailyLimit} onChange={(dailyLimit) => set({ dailyLimit })} />

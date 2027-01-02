@@ -46,6 +46,8 @@ flowchart LR
 
 ### Automatic bug triage workflow (optional)
 
+Each batch shares one read-only session for up to 20 issues (configurable from 1 to 20, default 20). Foreman records each decision separately, retries only missing results and selects the next page from the remaining issues. When the worktree is archived, Foreman returns triage and scheduled job conversations, including daily QA, to their original Alma project.
+
 ```mermaid
 flowchart LR
     classDef human stroke-dasharray: 5 5,stroke-width: 2px

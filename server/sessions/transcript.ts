@@ -1,4 +1,4 @@
-import type { Outcome, Session, Time, TriageDecision, TriageSeverity, Turn } from "../model.ts";
+import type { Outcome, Session, Time, TriageDecision, TriageSeverity, TriageVerdict, Turn } from "../model.ts";
 import { quotaResetAt } from "./quota.ts";
 
 /** 会话记录里和流程有关的一条 */
@@ -67,9 +67,38 @@ function noticeAt(e: Entry | undefined): Time | undefined {
   return e && (e.type === "reply" || e.type === "error") ? quotaResetAt(e.text, e.at) : undefined;
 }
 
+/** 批量分诊每行一个 JSON。编号重复时两条都不采信，其他单仍可独立完成。 */
+function batchVerdicts(text: string): TriageVerdict[] | undefined {
+  const seen = new Map<number, TriageVerdict | undefined>();
+  for (const line of text.split("\n")) {
+    if (!line.trimStart().startsWith("{")) continue;
+    let row: Partial<TriageVerdict>;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const { issue, decision, severity, report } = row;
+    if (typeof issue !== "number" || !Number.isSafeInteger(issue) || issue < 1) continue;
+    if (seen.has(issue) || !decision || !["queue", "ask", "skip"].includes(decision) ||
+        !severity || !["p0", "p1", "p2", "low"].includes(severity) ||
+        typeof report !== "string" || !report.trim()) {
+      seen.set(issue, undefined);
+      continue;
+    }
+    seen.set(issue, { issue, decision, severity, report: withoutLocalLinks(report.trim()) });
+  }
+  return seen.size ? [...seen.values()].filter((v) => v !== undefined) : undefined;
+}
+
 function outcomeOf(t: Transcript, entries: Entry[], last: boolean): Outcome {
   if (t.discarded) return { kind: "crashed" };
   const end = entries.at(-1)!;
+  const reply = end.type === "error" ? entries.at(-2) : end;
+  if (t.role === "triage" && reply?.type === "reply") {
+    const results = batchVerdicts(reply.text);
+    if (results) return { kind: "triageBatch", results };
+  }
   const data = end.type === "reply" ? lastJson(end.text)?.data : undefined;
   if (t.role === "review" && typeof data?.["pass"] === "boolean" && typeof data["head"] === "string") {
     const { head, pass } = data as { head: string; pass: boolean };
@@ -77,7 +106,7 @@ function outcomeOf(t: Transcript, entries: Entry[], last: boolean): Outcome {
     return { kind: "verdict", pass, head: head.length >= 7 && t.head?.startsWith(head) ? t.head : head };
   }
   if (
-    t.role === "triage" &&
+    t.role === "triage" && data?.["issue"] === undefined &&
     ["queue", "ask", "skip"].includes(String(data?.["decision"])) &&
     ["p0", "p1", "p2", "low"].includes(String(data?.["severity"]))
   ) {

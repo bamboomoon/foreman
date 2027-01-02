@@ -10,7 +10,8 @@ const base = z.object({
   ready: z.boolean(),
 });
 const run = z.object({ job: z.string(), name: z.string(), issue: z.number(), slot: time, head: z.string(), timeout: time });
-const triage = z.object({ issue: z.number(), title: z.string(), triggerAt: time, head: z.string(), timeout: time });
+const member = z.object({ issue: z.number(), title: z.string(), triggerAt: time });
+const triage = member.extend({ head: z.string(), timeout: time, others: z.array(member).max(19).optional() });
 
 const place = z.object({
   project: z.string(),

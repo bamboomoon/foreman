@@ -469,17 +469,24 @@ export class LocalSessions implements Sessions {
     }));
   }
 
+  private async triagePlace(mark: TriageMark, branch: string): Promise<Found> {
+    const existing = (await this.found()).find((f) => f.record.branch === branch && f.record.triage?.triggerAt === mark.triggerAt);
+    if (existing) return existing;
+    await this.cleanupFailedTriages();
+    const title = mark.others?.length ? `分诊 ${mark.others.length + 1} 张 · #${mark.issue} 等` : `#${mark.issue} 分诊 ${mark.title}`;
+    return this.open({ project: this.project, branch, triage: mark }, { key: `${triageKey(mark)}/workspace`, title, from: this.trunk });
+  }
+
+  async prepareTriage(mark: TriageMark, branch: string): Promise<void> {
+    await this.triagePlace(mark, branch);
+  }
+
   async startTriage(
     mark: TriageMark,
     branch: string,
     launch: { key: string; agent: Agent; title: string; text: string; fallbackReason?: "quota" | "failed" },
   ): Promise<void> {
-    await this.cleanupFailedTriages();
-    const existing = (await this.found()).find((f) => f.record.branch === branch);
-    const { place } = existing ?? (await this.open(
-      { project: this.project, branch, triage: mark },
-      { key: `${triageKey(mark)}/workspace`, title: `#${mark.issue} 分诊 ${mark.title}`, from: this.trunk },
-    ));
+    const { place } = await this.triagePlace(mark, branch);
     await this.launch(place, launch);
   }
 

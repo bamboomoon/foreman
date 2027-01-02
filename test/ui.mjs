@@ -324,6 +324,9 @@ try {
   await step("配置 Bug 自动分诊并保存", async () => {
     await click("Bug 分诊", "[role=tab]");
     await ev(`[...document.querySelectorAll("input[type=radio]")].find((r) => r.value === "auto").click()`);
+    await fill("每批分诊数量", "21");
+    await see("每批最多 20 张");
+    await fill("每批分诊数量", "15");
     await fill("每日自动放行上限", "5");
     await click("保存");
     await see("已保存");
@@ -331,6 +334,7 @@ try {
     assert.equal(savedTriage.mode, "auto");
     assert.ok(!("since" in savedTriage));
     assert.equal(savedTriage.dailyLimit, 5);
+    assert.equal(savedTriage.batchSize, 15);
     assert.deepEqual(savedTriage.labels, ["auto:qa", "auto:bug"]);
   });
   await step("添加和修改定时任务", async () => {

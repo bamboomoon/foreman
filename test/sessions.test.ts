@@ -371,6 +371,20 @@ describe("本机会话", () => {
     assert.equal(tool.open_.length, 1);
   });
 
+  it("批量分诊在派活前持久化，重启和重试复用一个工作树", async () => {
+    const mark = { issue: 5, title: "甲", triggerAt: 100, head: "h", timeout: 10, others: [{ issue: 8, title: "乙", triggerAt: 200 }] };
+    const s = sessions();
+    await s.refresh();
+    await s.prepareTriage(mark, "auto/triage-5");
+    const resumed = sessions();
+    assert.deepEqual((await resumed.triages())[0]!.mark, mark);
+    for (const n of [0, 1]) {
+      await resumed.startTriage(mark, "auto/triage-5", { key: `triage:5/100/main/${n}`, agent: AGENT, title: "分诊", text: "查" });
+    }
+    assert.equal(tool.open_.length, 1);
+    assert.equal((await sessions().triages())[0]?.sessions.length, 2);
+  });
+
   it("worktree 创建后脚本在新建 worktree 中执行一次，且失败或超时均不影响主流程", async () => {
     const scriptLogs: string[] = [];
     const markerFile = join(root, "hook-runs.log");

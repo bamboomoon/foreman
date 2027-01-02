@@ -58,6 +58,7 @@ export type TriageMode = z.output<typeof triageModeSchema>;
 
 const triage = z.object({
   mode: triageModeSchema.default("off"),
+  batchSize: z.number("要填数字").int("要填整数").min(1, "每批至少 1 张").max(20, "每批最多 20 张").default(20),
   labels: z.array(z.string().trim().min(1, "标签不能为空")).min(1, "至少填一个入口标签").default(["auto:qa", "auto:bug"]),
   dailyLimit: z.number("要填数字").int("要填整数").positive("要大于 0").default(3),
   timezone: z.string().refine(validTimezone, "不认识的时区").default("Asia/Shanghai"),

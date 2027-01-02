@@ -18,7 +18,7 @@ const row = (role: string, parts: object[], metadata: object = {}, extra: object
 const text = (value: string) => ({ type: "text", text: value });
 const DONE = { turnEndReason: "end_turn", usage: { streamingDurationMs: 5000 } };
 
-interface FakeThread { id: string; title: string; model: string; workspaceId: string; reasoningEffort: string | null; metadata: object | null; createdAt: string; updatedAt: string }
+interface FakeThread { id: string; title: string; model: string; workspaceId: string | null; reasoningEffort: string | null; metadata: object | null; createdAt: string; updatedAt: string }
 
 /** 照实测行为做的假 Alma：建线程时丢掉标记，WebSocket 没有答复，工作树用真的 git */
 class FakeAlma {
@@ -111,6 +111,10 @@ class FakeAlma {
         git("worktree", "remove", ...(body["force"] ? ["--force"] : []), body["worktreePath"] as string);
       } catch {
         return { status: 400, data: { error: "有未提交的内容" } };
+      }
+      const removed = this.workspaces.find((w) => w.path === body["worktreePath"]);
+      for (const thread of this.threads) {
+        if (thread.workspaceId === removed?.id) thread.workspaceId = thread.title === "已移动" ? "other" : null;
       }
       this.workspaces = this.workspaces.filter((w) => w.path !== body["worktreePath"]);
       return ok({});
@@ -236,6 +240,23 @@ describe("Alma 适配器", () => {
     rmSync(join(place.dir, "new"));
     await tool.archive(place.id);
     assert.deepEqual(await tool.places(), []);
+  });
+
+  it("归档成功后只有失去项目的分诊及定时任务会话归回原项目", async () => {
+    const place = await tool.open(request());
+    const parent = alma.workspaces.find((w) => w.id === place.id)!.parentWorkspaceId;
+    const keys = ["triage:1/123/main/0", "triage:1/123/fallback/0", "job:qa/123", "issue:1/1/dev", "job:other/123", ""];
+    for (const [i, key] of keys.entries()) {
+      alma.threads.push({ id: String(i), title: i === 4 ? "已移动" : "对话", model: "m", workspaceId: place.id,
+        reasoningEffort: null, metadata: key ? { foreman: `foreman:o/r:${key}` } : null, createdAt: AT, updatedAt: AT });
+    }
+    writeFileSync(join(place.dir, "dirty"), "x");
+    await assert.rejects(tool.archive(place.id), /未提交/);
+    assert.ok(alma.threads.every((t) => t.workspaceId === place.id));
+    rmSync(join(place.dir, "dirty"));
+    await tool.archive(place.id);
+    assert.ok(parent);
+    assert.deepEqual(alma.threads.map((t) => t.workspaceId), [parent, parent, parent, null, "other", null]);
   });
 
   it("重复启动返回原来的", async () => {

@@ -483,7 +483,7 @@ export class Desktop implements Handlers {
     } else if (record.triage) {
       kind = "triage";
       number = record.triage.issue;
-      title = record.triage.title;
+      title = record.triage.others?.length ? `批量分诊（共 ${record.triage.others.length + 1} 张）` : record.triage.title;
       stage = "running";
       stageLabel = "Bug 分诊中";
       running = true;

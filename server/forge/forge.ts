@@ -42,6 +42,8 @@ export interface TriageCandidate {
   entryLabels: Record<string, Time>;
   /** 现有的 auto:* 标签 */
   labels: Labels;
+  /** 同一快照中的分诊认领记录 */
+  claims?: TriageClaim[];
   /** 历次分诊结论 */
   triage: TriageRecord[];
   /** 手动点击“重新分诊”时写下的时间 */

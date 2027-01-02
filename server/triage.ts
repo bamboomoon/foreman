@@ -4,7 +4,7 @@ import type { Forge, TriageCandidate, TriageClaim } from "./forge/forge.ts";
 import { triageClaimText, triageFailedText, triageResultText } from "./forge/texts.ts";
 import { ISSUE_STATUS, QUOTA_RESUME_BUFFER, type Agent, type FlowSettings, type Label, type Time, type TriageDecision, type TriageRecord, type TriageSeverity } from "./model.ts";
 import { triageFormatPrompt, triagePrompt } from "./prompts.ts";
-import type { LocalTriage, Sessions, TriageMark } from "./sessions/sessions.ts";
+import type { LocalTriage, Sessions, TriageMark, TriageMember } from "./sessions/sessions.ts";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -61,12 +61,12 @@ export interface ResolvedTriage {
 /** 根据分诊裁决、项目模式和当日已放行数量，决定最终落哪个标签 */
 export function resolveTriageOutcome(
   decision: TriageDecision,
-  _severity: TriageSeverity,
+  severity: TriageSeverity,
   config: { mode: TriageMode; dailyLimit: number },
   dailyUsed: number,
 ): ResolvedTriage {
   if (decision === "skip") return { targetLabel: "auto:bug-skipped", autoQueued: false };
-  if (decision === "ask") return { targetLabel: "auto:bug-pending", autoQueued: false };
+  if (decision === "ask" || (severity !== "p0" && severity !== "p1")) return { targetLabel: "auto:bug-pending", autoQueued: false };
   if (config.mode !== "auto") return { targetLabel: "auto:bug-pending", autoQueued: false, downgraded: "suggest" };
   if (dailyUsed >= config.dailyLimit) return { targetLabel: "auto:bug-pending", autoQueued: false, downgraded: "daily_limit" };
   return { targetLabel: "auto:queued", autoQueued: true };
@@ -110,6 +110,8 @@ const agentOf = ({ model, thinking, mode }: { model: string; thinking?: string |
   ...(mode && { mode }),
 });
 
+type PendingMember = TriageMember & { quota?: boolean };
+const membersOf = (mark: TriageMark): TriageMember[] => [mark, ...(mark.others ?? [])];
 const baseKeyOf = (mark: TriageMark) => `triage:${mark.issue}/${mark.triggerAt}`;
 const branchOf = (issue: number, triggerAt: Time) => `auto/triage-${issue}-${new Date(triggerAt).toISOString().slice(0, 16).replace(/\D/g, "")}`;
 
@@ -145,47 +147,44 @@ export class TriageRunner {
     const pauseAll = ctx.pause === "all" || project.pause === "all";
     const pauseNew = ctx.pause !== "off" || project.pause !== "off";
     const running = await sessions.triages();
-    const stillActive: LocalTriage[] = [];
-    const seenKeys = new Set<string>();
+    const views = new Map<string, ActiveTriageView>();
+    const show = (item: LocalTriage, members: TriageMember[], phase?: string) => {
+      const view = viewFrom(item, phase);
+      for (const member of members) views.set(`${project.repo}/issue:${member.issue}`, view);
+    };
 
+    let busy = false;
     for (const item of running) {
       try {
-        const result = await this.follow(project, ctx, item, pauseAll);
+        const pending = await this.pending(project, ctx, membersOf(item.mark));
+        const result = await this.follow(project, ctx, item, pending, pauseAll);
         if (!result.done) {
-          stillActive.push(item);
-          const key = `${project.repo}/issue:${item.mark.issue}`;
-          seenKeys.add(key);
-          this.active.set(key, viewFrom(item, result.phase));
+          busy = true;
+          show(item, pending, result.phase);
         }
       } catch (error) {
         this.say(project, item.mark.issue, `跟进出错，下一轮再试：${messageOf(error)}`);
-        stillActive.push(item);
-        const key = `${project.repo}/issue:${item.mark.issue}`;
-        seenKeys.add(key);
-        this.active.set(key, viewFrom(item));
+        busy = true;
+        show(item, membersOf(item.mark));
       }
     }
+    for (const key of this.active.keys()) if (key.startsWith(`${project.repo}/`)) this.active.delete(key);
+    for (const [key, view] of views) this.active.set(key, view);
+    if (busy || triage.mode === "off" || !project.joinTriage || pauseNew) return;
 
-    for (const key of [...this.active.keys()]) {
-      if (key.startsWith(`${project.repo}/`) && !seenKeys.has(key)) this.active.delete(key);
-    }
-
-    // 每台机器在每个项目同时最多分诊 1 张单；关了分诊或暂停接新单就不认领新的
-    if (stillActive.length > 0 || triage.mode === "off" || !project.joinTriage || pauseNew) return;
-
+    // 每次从仍符合条件的单中取第一页。上一批完成后会移出候选集，按偏移量翻页会漏单。
     const candidates = await forge.triageCandidates(triage.labels);
-    const eligible = candidates
-      .map((candidate) => ({ candidate, triggerAt: triageTriggerAt(candidate, triage) }))
-      .filter((x): x is { candidate: TriageCandidate; triggerAt: Time } => x.triggerAt !== undefined)
-      .sort((a, b) => a.triggerAt - b.triggerAt || a.candidate.number - b.candidate.number);
-
-    for (const { candidate, triggerAt } of eligible) {
-      const started = await this.claimAndStart(project, ctx, candidate, triggerAt);
-      if (started) {
-        const latest = (await sessions.triages()).find((t) => t.mark.issue === candidate.number && t.mark.triggerAt === triggerAt);
-        if (latest) this.active.set(`${project.repo}/issue:${candidate.number}`, viewFrom(latest));
-        break;
-      }
+    const eligible = candidates.flatMap((c): TriageMember[] => {
+      const triggerAt = triageTriggerAt(c, triage);
+      return triggerAt === undefined ? [] : [{ issue: c.number, triggerAt, title: c.title }];
+    }).sort((a, b) => a.triggerAt - b.triggerAt || a.issue - b.issue);
+    if (!eligible.length) return;
+    const batch = await this.claimAndStart(project, ctx, eligible.slice(0, Math.min(20, triage.batchSize)));
+    if (!batch) return;
+    const latest = (await sessions.triages()).find((t) => baseKeyOf(t.mark) === baseKeyOf(batch.mark));
+    if (latest) {
+      const view = viewFrom(latest);
+      for (const member of batch.members) this.active.set(`${project.repo}/issue:${member.issue}`, view);
     }
   }
 
@@ -207,61 +206,105 @@ export class TriageRunner {
     for (const key of [...this.drySeen]) if (key.startsWith(`${project.repo}#`) && !nextKeys.has(key)) this.drySeen.delete(key);
   }
 
-  private async claimAndStart(project: TriageProject, ctx: TriageContext, candidate: TriageCandidate, triggerAt: Time): Promise<boolean> {
+  private async claimAndStart(project: TriageProject, ctx: TriageContext, page: TriageMember[]) {
     const { forge, sessions, triage } = project;
-    const { number, title } = candidate;
-    let claims = await forge.triageClaims!(number);
-    if (!triageWinner(claims, triggerAt)) {
-      await forge.claimTriage!(number, ctx.machine, triggerAt, triageClaimText(ctx.machine.name, triggerAt));
-      await this.o.wait();
-      claims = await forge.triageClaims!(number);
-    }
-    const mine = claims.filter((c) => c.triggerAt === triggerAt && c.machine === ctx.machine.id).map((c) => c.id);
-    if (triageWinner(claims, triggerAt)?.machine !== ctx.machine.id) {
-      if (mine.length) await forge.dropRunClaims(mine);
-      return false;
-    }
-
-    // 等待认领期间入口、人工标记或结论都可能变化，只能启动刚才认领的那一轮。
-    const [fresh] = await forge.triageCandidates!(triage.labels, number);
-    if (!fresh || fresh.number !== number || triageTriggerAt(fresh, triage) !== triggerAt) {
-      if (mine.length) await forge.dropRunClaims(mine);
-      return false;
-    }
-
     const primary = agentOf(triage.agent);
     const fallback = triage.fallback ? agentOf(triage.fallback) : undefined;
     const now = this.o.now();
-    const primaryLimited = (ctx.quota?.[primary.account] ?? 0) > now;
-    const useFallback = primaryLimited && fallback !== undefined && fallback.account !== primary.account && (ctx.quota?.[fallback.account] ?? 0) <= now;
-    if (primaryLimited && !useFallback) {
-      if (mine.length) await forge.dropRunClaims(mine);
-      return false;
+    const limited = (ctx.quota?.[primary.account] ?? 0) > now;
+    if (limited && (!fallback || (ctx.quota?.[fallback.account] ?? 0) > now)) return;
+
+    // 每张单单独竞选，一批只等一次。任一机器只能带着自己胜出的那部分开启会话。
+    let claimed = false;
+    for (const { issue, triggerAt } of page) {
+      if (!triageWinner(await forge.triageClaims!(issue), triggerAt)) {
+        await forge.claimTriage!(issue, ctx.machine, triggerAt, triageClaimText(ctx.machine.name, triggerAt));
+        claimed = true;
+      }
     }
+    if (claimed) await this.o.wait();
+    const won: TriageMember[] = [];
+    for (const member of page) {
+      const { issue, triggerAt } = member;
+      const claims = await forge.triageClaims!(issue);
+      if (triageWinner(claims, triggerAt)?.machine === ctx.machine.id) {
+        won.push(member);
+        continue;
+      }
+      const mine = claims.filter((c) => c.triggerAt === triggerAt && c.machine === ctx.machine.id);
+      if (mine.length) await forge.dropRunClaims(mine.map((c) => c.id));
+    }
+    const [first, ...others] = won;
+    if (!first) return;
+    const mark: TriageMark = { ...first, ...(others.length && { others }), head: await sessions.trunkHead(), timeout: triage.timeoutMinutes * MINUTE };
+    // 在第一张单打上分诊中之前持久化批次，部分写入后重启也能找到它。
+    await sessions.prepareTriage?.(mark, branchOf(mark.issue, mark.triggerAt));
+    // 创建工作树和执行初始化脚本可能耗时数分钟，写分诊标签前再核对一次。
+    const members: TriageMember[] = [];
+    for (const member of won) {
+      const { issue, triggerAt } = member;
+      const [fresh] = await forge.triageCandidates!(triage.labels, issue);
+      const claims = fresh?.claims ?? await forge.triageClaims!(issue);
+      if (fresh?.number !== issue || triageTriggerAt(fresh, triage) !== triggerAt ||
+          triageWinner(claims, triggerAt)?.machine !== ctx.machine.id) {
+        const mine = claims.filter((c) => c.triggerAt === triggerAt && c.machine === ctx.machine.id);
+        if (mine.length) await forge.dropRunClaims(mine.map((c) => c.id));
+        continue;
+      }
+      await forge.label(issue, ["auto:bug-triaging"], ["auto:quota"]);
+      members.push(member);
+    }
+    if (!members.length) return;
+    const agent = limited ? fallback! : primary;
+    await this.launchAttempt(project, mark, members, limited ? "fallback" : "main", 0, agent,
+      limited ? triage.fallback?.prompt ?? triage.prompt : triage.prompt, limited ? "quota" : undefined);
+    this.say(project, first.issue, `开始分诊 ${members.length} 张（${agent.model}）`);
+    return { mark, members };
+  }
 
-    const head = await sessions.trunkHead();
-    const mark: TriageMark = { issue: number, title, triggerAt, head, timeout: triage.timeoutMinutes * MINUTE };
-    const agent = useFallback ? fallback! : primary;
-    const template = useFallback ? (triage.fallback?.prompt ?? triage.prompt) : triage.prompt;
-    const attemptKey = `${baseKeyOf(mark)}/${useFallback ? "fallback/0" : "main/0"}`;
-    const text = triagePrompt({ repo: project.repo, issue: number, trunk: project.trunk, cli: forge.words.cli }, template);
-
-    await forge.label(number, ["auto:bug-triaging"], ["auto:quota"]);
-    await sessions.startTriage!(mark, branchOf(number, triggerAt), {
-      key: attemptKey,
-      agent,
-      title: `分诊 #${number}${useFallback ? "（备用）" : ""}`,
-      text,
-      ...(useFallback && { fallbackReason: "quota" }),
-    });
-    this.say(project, number, `开始分诊（${agent.model}${useFallback ? "，主模型限额已切备用" : ""}）`);
-    return true;
+  /** 只保留仍由本机认领的未完成单。单张关闭、人工接管或另一批重新认领不影响同批其他单。 */
+  private async pending(project: TriageProject, ctx: TriageContext, members: TriageMember[]): Promise<PendingMember[]> {
+    const { forge, triage } = project;
+    const pending: PendingMember[] = [];
+    for (const member of members) {
+      const { issue, triggerAt } = member;
+      const [current] = await forge.triageCandidates!(triage.labels, issue);
+      if (!current || current.number !== issue) continue;
+      const claims = current.claims ?? await forge.triageClaims!(issue);
+      if (triageWinner(claims, triggerAt)?.machine !== ctx.machine.id) continue;
+      const labels = current.labels;
+      const active = labels["auto:bug-triaging"] !== undefined;
+      const taken = ISSUE_STATUS.some((key) => key !== "auto:bug-triaging" && labels[key] !== undefined);
+      if (!active || !current.open || current.internal || taken || labels["auto:bug-triaged"] !== undefined) {
+        if (active) await forge.label(issue, [], ["auto:bug-triaging"]);
+        await this.dropClaims(forge, issue, triggerAt);
+        continue;
+      }
+      // 评论成功后写标签中断，重用已记录的决定，不能再次扣减名额。
+      const saved = current.triage.at(-1);
+      if (saved?.triggerAt === triggerAt && saved.machine === ctx.machine.id) {
+        const queued = saved.autoQueued === true && saved.decision === "queue" && triage.mode === "auto";
+        const target = queued ? "auto:queued" : saved.decision === "skip" ? "auto:bug-skipped" : "auto:bug-pending";
+        await this.finish(forge, member, target, saved.autoQueued !== undefined);
+        continue;
+      }
+      const before = { ...labels };
+      delete before["auto:bug-triaging"];
+      if (triageTriggerAt({ ...current, labels: before }, triage) !== triggerAt) {
+        await forge.label(issue, [], ["auto:bug-triaging", "auto:quota"]);
+        await this.dropClaims(forge, issue, triggerAt);
+        continue;
+      }
+      pending.push({ ...member, quota: labels["auto:quota"] !== undefined });
+    }
+    return pending;
   }
 
   private async follow(
     project: TriageProject,
     ctx: TriageContext,
     item: LocalTriage,
+    pending: PendingMember[],
     pauseAll: boolean,
   ): Promise<{ done: boolean; phase?: string }> {
     const { forge, sessions, triage } = project;
@@ -269,11 +312,8 @@ export class TriageRunner {
     const now = this.o.now();
     const baseKey = baseKeyOf(mark);
 
-    // 确认单子没有被人工关闭或直接手动改状态
-    const current = (await forge.read(`issue:${mark.issue}`)).task;
-    if (!current.issue?.open || current.issue.labels["auto:bug-triaging"] === undefined) {
+    if (!pending.length) {
       for (const s of all) if (s.state === "running" || s.state === "quota") await sessions.stop(s.id);
-      await this.dropClaims(forge, mark.issue, mark.triggerAt);
       await sessions.settleTriage!(item, { keep: false });
       return { done: true };
     }
@@ -293,7 +333,7 @@ export class TriageRunner {
 
     if (!latest) {
       // 建好工作区还没开出会话时崩溃：重启一次
-      await this.launchAttempt(project, mark, "main", 0, primary, triage.prompt);
+      await this.launchAttempt(project, mark, pending, "main", 0, primary, triage.prompt);
       return { done: false, phase: "正在启动分诊会话" };
     }
 
@@ -303,11 +343,11 @@ export class TriageRunner {
         if (latest.stopRequestedAt === undefined || now - latest.stopRequestedAt > STUCK) {
           await sessions.stop(latest.id);
         }
-        await this.launchAttempt(project, mark, "fallback", 0, fallback!, triage.fallback?.prompt ?? triage.prompt, "quota");
+        await this.launchAttempt(project, mark, pending, "fallback", 0, fallback!, triage.fallback?.prompt ?? triage.prompt, "quota");
         this.say(project, mark.issue, `主模型额度用完，切换到备用模型 ${fallback!.model}`);
         return { done: false, phase: "主模型限额，已切备用模型" };
       }
-      if (current.issue.labels["auto:quota"] === undefined) await forge.label(mark.issue, ["auto:quota"], []);
+      await this.setQuota(forge, pending, true);
       if (!pauseAll && latest.quotaUntil !== undefined && now >= latest.quotaUntil + QUOTA_RESUME_BUFFER) {
         await sessions.resume(latest.id);
         this.say(project, mark.issue, "额度恢复时间已到，发送继续");
@@ -316,9 +356,9 @@ export class TriageRunner {
     }
 
     if (latest.state !== "ended") {
-      if (current.issue.labels["auto:quota"] !== undefined) await forge.label(mark.issue, [], ["auto:quota"]);
+      await this.setQuota(forge, pending, false);
       if (latest.stopRequestedAt !== undefined && now - latest.stopRequestedAt > STUCK) {
-        return { done: await this.fail(project, ctx, item, "分诊会话卡死，而且停不掉，请到编程工具里手动停掉。") };
+        return { done: await this.fail(project, ctx, item, pending, "分诊会话卡死，而且停不掉，请到编程工具里手动停掉。") };
       }
       if (latest.stopRequestedAt === undefined && now - latest.lastActivityAt > mark.timeout) {
         this.say(project, mark.issue, "分诊超时无动静，停掉");
@@ -328,49 +368,56 @@ export class TriageRunner {
       return { done: false };
     }
 
-    if (current.issue.labels["auto:quota"] !== undefined) await forge.label(mark.issue, [], ["auto:quota"]);
+    await this.setQuota(forge, pending, false);
     const turn = latest.turns.at(-1);
     const outcome = turn?.outcome;
 
     // 工作树被只读分诊篡改了，这次结论作废
     if (!clean) {
-      return this.retryOrFail(project, ctx, item, onFallback, mainSessions.length, fallbackSessions.length, "只读分诊会话修改了工作区文件，结论已作废。", turn?.report);
+      return this.retryOrFail(project, ctx, item, pending, onFallback, mainSessions.length, fallbackSessions.length, "只读分诊会话修改了工作区文件，结论已作废。", turn?.report);
     }
 
-    if (outcome?.kind === "triage") {
-      // 评论成功后写标签可能中断。沿用本轮已记录的放行结果，避免重复计入每日上限。
-      const saved = current.triage?.at(-1);
-      if (saved && saved.triggerAt === mark.triggerAt && saved.machine === ctx.machine.id &&
-          saved.decision === outcome.decision && saved.severity === outcome.severity && saved.autoQueued !== undefined) {
-        const queued = saved.autoQueued === true && outcome.decision === "queue" && triage.mode === "auto";
-        const target = queued ? "auto:queued" : outcome.decision === "skip" ? "auto:bug-skipped" : "auto:bug-pending";
-        return { done: await this.finish(project, item, target, saved.severity) };
+    const results = outcome?.kind === "triageBatch" ? outcome.results
+      : outcome?.kind === "triage" && !mark.others?.length
+        ? [{ ...outcome, issue: mark.issue, report: turn?.report ?? "" }] : [];
+    if (results.length) {
+      const used = new Map<Time, number>();
+      for (const member of [...pending]) {
+        const result = results.find((r) => r.issue === member.issue);
+        if (!result) continue;
+        await this.conclude(project, ctx, member, result.decision, result.severity, result.report, used);
+        pending.splice(pending.indexOf(member), 1);
       }
-      return { done: await this.conclude(project, ctx, item, outcome.decision, outcome.severity, turn?.report ?? "") };
+      if (!pending.length) {
+        await sessions.settleTriage!(item, { keep: false });
+        return { done: true };
+      }
     }
 
+    const incomplete = outcome?.kind === "malformed" || outcome?.kind === "triageBatch" || outcome?.kind === "triage";
     const maxAsks = project.settings.asks;
     const asksUsed = latest.turns.filter((t) => t.key.includes("/ask/")).length;
-    if (outcome?.kind === "malformed" && latest.stopRequestedAt === undefined && asksUsed < maxAsks && sessions.sendTriage) {
+    if (incomplete && latest.stopRequestedAt === undefined && asksUsed < maxAsks && sessions.sendTriage) {
       if (pauseAll) return { done: false, phase: "已暂停，等待自动追问" };
       const attemptKey = latest.turns[0]!.key;
-      await sessions.sendTriage(latest.id, `${attemptKey}/ask/${asksUsed + 1}`, triageFormatPrompt());
+      await sessions.sendTriage(latest.id, `${attemptKey}/ask/${asksUsed + 1}`, triageFormatPrompt(pending.map((m) => m.issue), !!mark.others?.length));
       this.say(project, mark.issue, `未按格式给出分诊结论，第 ${asksUsed + 1}/${maxAsks} 次自动追问`);
       return { done: false, phase: `自动追问第 ${asksUsed + 1} 次` };
     }
 
     const why = latest.stopRequestedAt !== undefined
       ? "分诊超时无动静，已停止。"
-      : outcome?.kind === "malformed"
+      : incomplete
         ? `自动追问 ${asksUsed} 次后仍未按格式给出分诊结论。`
         : "分诊会话异常中断。";
-    return this.retryOrFail(project, ctx, item, onFallback, mainSessions.length, fallbackSessions.length, why, turn?.report, pauseAll);
+    return this.retryOrFail(project, ctx, item, pending, onFallback, mainSessions.length, fallbackSessions.length, why, turn?.report, pauseAll);
   }
 
   private async retryOrFail(
     project: TriageProject,
     ctx: TriageContext,
     item: LocalTriage,
+    pending: PendingMember[],
     onFallback: boolean,
     mainCount: number,
     fallbackCount: number,
@@ -383,30 +430,31 @@ export class TriageRunner {
     if (pauseAll) return { done: false, phase: "已暂停，等待分诊重试" };
 
     if (!onFallback && mainCount < maxAttempts && item.clean) {
-      await this.launchAttempt(project, item.mark, "main", mainCount, agentOf(triage.agent), triage.prompt);
+      await this.launchAttempt(project, item.mark, pending, "main", mainCount, agentOf(triage.agent), triage.prompt);
       this.say(project, item.mark.issue, `${why} 第 ${mainCount}/${settings.retries} 次新开会话重试`);
       return { done: false, phase: `分诊重试第 ${mainCount} 次` };
     }
 
     const fallback = triage.fallback ? agentOf(triage.fallback) : undefined;
     if (!onFallback && fallback && item.clean) {
-      await this.launchAttempt(project, item.mark, "fallback", 0, fallback, triage.fallback?.prompt ?? triage.prompt, "failed");
+      await this.launchAttempt(project, item.mark, pending, "fallback", 0, fallback, triage.fallback?.prompt ?? triage.prompt, "failed");
       this.say(project, item.mark.issue, `主模型分诊失败，切换到备用模型 ${fallback.model}`);
       return { done: false, phase: "主模型失败，已切备用模型" };
     }
 
     if (onFallback && fallback && fallbackCount < maxAttempts && item.clean) {
-      await this.launchAttempt(project, item.mark, "fallback", fallbackCount, fallback, triage.fallback?.prompt ?? triage.prompt, "failed");
+      await this.launchAttempt(project, item.mark, pending, "fallback", fallbackCount, fallback, triage.fallback?.prompt ?? triage.prompt, "failed");
       this.say(project, item.mark.issue, `备用模型分诊重试第 ${fallbackCount}/${settings.retries} 次`);
       return { done: false, phase: `备用模型重试第 ${fallbackCount} 次` };
     }
 
-    return { done: await this.fail(project, ctx, item, why, report) };
+    return { done: await this.fail(project, ctx, item, pending, why, report) };
   }
 
   private async launchAttempt(
     project: TriageProject,
     mark: TriageMark,
+    pending: PendingMember[],
     track: "main" | "fallback",
     attempt: number,
     agent: Agent,
@@ -414,11 +462,13 @@ export class TriageRunner {
     fallbackReason?: "quota" | "failed",
   ): Promise<void> {
     const key = `${baseKeyOf(mark)}/${track}/${attempt}`;
-    const text = triagePrompt({ repo: project.repo, issue: mark.issue, trunk: project.trunk, cli: project.forge.words.cli }, template);
+    const issues = pending.map((m) => m.issue);
+    const text = triagePrompt({ repo: project.repo, issues, batch: !!mark.others?.length, trunk: project.trunk, cli: project.forge.words.cli }, template);
+    const title = issues.length === 1 ? `分诊 #${issues[0]}` : `分诊 ${issues.length} 张 · #${issues[0]} 等`;
     await project.sessions.startTriage!(mark, branchOf(mark.issue, mark.triggerAt), {
       key,
       agent,
-      title: `分诊 #${mark.issue}${track === "fallback" ? "（备用）" : attempt > 0 ? `（重试 ${attempt}）` : ""}`,
+      title: `${title}${track === "fallback" ? "（备用）" : attempt > 0 ? `（重试 ${attempt}）` : ""}`,
       text,
       ...(fallbackReason && { fallbackReason }),
     });
@@ -427,16 +477,20 @@ export class TriageRunner {
   private async conclude(
     project: TriageProject,
     ctx: TriageContext,
-    item: LocalTriage,
+    mark: TriageMember,
     decision: TriageDecision,
     severity: TriageSeverity,
     report: string,
-  ): Promise<true> {
+    used: Map<Time, number>,
+  ): Promise<void> {
     const { forge, triage } = project;
-    const { mark } = item;
     const now = this.o.now();
     const dayStart = dayStartAt(now, triage.timezone);
-    const dailyUsed = forge.triageDailyCount ? await forge.triageDailyCount(dayStart) : 0;
+    let dailyUsed = used.get(dayStart) ?? 0;
+    if (resolveTriageOutcome(decision, severity, triage, dailyUsed).autoQueued) {
+      dailyUsed = Math.max(dailyUsed, await forge.triageDailyCount?.(dayStart) ?? 0);
+    }
+    if (!(await this.pending(project, ctx, [mark])).length) return;
     const resolved = resolveTriageOutcome(decision, severity, triage, dailyUsed);
     const record: TriageRecord = {
       decision,
@@ -458,36 +512,40 @@ export class TriageRunner {
     });
     // 先发结论评论，再先加目标标签后减 auto:bug-triaging，最后删认领并归档
     await forge.triageResult!(mark.issue, record, body);
-    return this.finish(project, item, resolved.targetLabel, severity);
+    used.set(dayStart, dailyUsed + Number(resolved.autoQueued));
+    await this.finish(forge, mark, resolved.targetLabel, true);
+    this.say(project, mark.issue, `分诊完成：${resolved.targetLabel}（${severity}）`);
   }
 
-  private async finish(project: TriageProject, item: LocalTriage, target: ResolvedTriage["targetLabel"], severity: TriageSeverity): Promise<true> {
-    const { forge, sessions } = project;
-    const { mark } = item;
-    await forge.label(mark.issue, [target, "auto:bug-triaged"], ["auto:bug-triaging", "auto:quota"]);
+  private async finish(forge: Forge, mark: TriageMember, target: ResolvedTriage["targetLabel"], valid: boolean): Promise<void> {
+    await forge.label(mark.issue, valid ? [target, "auto:bug-triaged"] : [target], ["auto:bug-triaging", "auto:quota"]);
     await this.dropClaims(forge, mark.issue, mark.triggerAt);
-    await sessions.settleTriage!(item, { keep: false });
-    this.say(project, mark.issue, `分诊完成：${target}（${severity}）`);
-    return true;
   }
 
-  private async fail(project: TriageProject, ctx: TriageContext, item: LocalTriage, reason: string, report?: string): Promise<true> {
+  private async fail(project: TriageProject, ctx: TriageContext, item: LocalTriage, pending: PendingMember[], reason: string, report?: string): Promise<true> {
     const { forge, sessions } = project;
-    const { mark } = item;
-    const record: TriageRecord = {
-      decision: "ask",
-      severity: "low",
-      triggerAt: mark.triggerAt,
-      at: this.o.now(),
-      machine: ctx.machine.id,
-      name: ctx.machine.name,
-    };
-    await forge.triageResult!(mark.issue, record, triageFailedText({ reason, machine: ctx.machine.name, ...(report && { report }) }));
-    await forge.label(mark.issue, ["auto:bug-pending"], ["auto:bug-triaging", "auto:quota"]);
-    await this.dropClaims(forge, mark.issue, mark.triggerAt);
+    for (const mark of pending) {
+      if (!(await this.pending(project, ctx, [mark])).length) continue;
+      const record: TriageRecord = {
+        decision: "ask",
+        severity: "low",
+        triggerAt: mark.triggerAt,
+        at: this.o.now(),
+        machine: ctx.machine.id,
+        name: ctx.machine.name,
+      };
+      await forge.triageResult!(mark.issue, record, triageFailedText({ reason, machine: ctx.machine.name, ...(!item.mark.others?.length && report && { report }) }));
+      await this.finish(forge, mark, "auto:bug-pending", false);
+      this.say(project, mark.issue, `分诊失败已转待拍板：${reason}`);
+    }
     await sessions.settleTriage!(item, { keep: true });
-    this.say(project, mark.issue, `分诊失败已转待拍板：${reason}`);
     return true;
+  }
+
+  private async setQuota(forge: Forge, members: PendingMember[], quota: boolean): Promise<void> {
+    for (const m of members) {
+      if (!!m.quota !== quota) await forge.label(m.issue, quota ? ["auto:quota"] : [], quota ? [] : ["auto:quota"]);
+    }
   }
 
   private async dropClaims(forge: Forge, issue: number, triggerAt: Time): Promise<void> {

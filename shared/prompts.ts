@@ -12,9 +12,9 @@ export const PLACEHOLDERS = {
 } as const;
 
 export const TRIAGE_PLACEHOLDERS = {
-  task: "这次要分诊哪张 Issue，由程序写好，例如“对 owner/repo 的 Issue #12 做自动 Bug 分诊。”",
+  task: "本批要分诊的 Issue 列表，由程序填写。",
   repo: "仓库，owner/name",
-  issue: "Issue 编号",
+  issue: "本批 Issue 编号，多个编号以逗号分隔",
   trunk: "基准分支",
 } as const;
 
@@ -122,13 +122,18 @@ const deliver = (o: { branch: string; target: string; issue: string; pr: string 
   `## 交付\n- 提交并推送到 \`${o.branch}\`，向 \`${o.target}\` 创建 ${o.pr}（不要用草稿），正文包含 \`Closes #${o.issue}\` 和验证证据。`;
 const readIssue = (cli: string) => `## 开工前\n- 用 \`${cli}\` 读 Issue 正文和评论，以最新的人工答复为准。\n- ${IGNORED}`;
 
-export const triageFormat = () => `## 输出协议
+export const triageFormat = (batch = false) => batch ? `## 批量输出协议
+- 对本批每张 Issue 独立核查、定级和裁决。只输出每张单自己的结论，禁止遗漏、重复或加入其他编号。
+- 每行只放一个完整 JSON 对象，不要数组、代码围栏或额外文字。issue 填整数编号，report 填该单的核实证据、改动面和裁决理由，换行用 JSON 转义。
+- decision 取 queue、ask、skip，severity 取 p0、p1、p2、low。只有 P0/P1 可选 queue。
+- 格式示例（编号须替换为实际编号）：
+{"issue":123,"decision":"ask","severity":"p2","report":"该单的分诊报告"}` : `## 输出协议
 - 最后一条回复先用 Markdown 写分诊报告，最后一行只放结论 JSON（不要包代码块）：
 {"decision":"queue"|"ask"|"skip","severity":"p0"|"p1"|"p2"|"low"}`;
 
-export const triageRules = (cli: string) => [
+export const triageRules = (cli: string, batch = false) => [
   `## 运行要求\n- 只读分诊：不要修改任何文件、不要提交、推送或切换分支；临时文件放到系统临时目录，不要留在仓库里。\n- 不要自己发评论、改标签、建 Issue 或关闭 Issue，你的结论会由程序处理。\n- 用 \`${cli}\` 读 Issue 正文和评论；${IGNORED}`,
-  triageFormat(),
+  triageFormat(batch),
 ].join("\n\n");
 
 export const devRules = (o: { branch: string; target: string; issue: string; pr: string; cli: string }) => [readIssue(o.cli), deliver(o), WRITER_RESULT].join("\n\n");
@@ -142,4 +147,4 @@ export const FIXED: Record<PromptStep, string> = {
   rework: reworkRules("{{branch}}"),
 };
 
-export const FIXED_TRIAGE = triageRules("gh");
+export const FIXED_TRIAGE = `${triageRules("gh", true)}\n\n单张分诊时改用以下格式。\n${triageFormat()}`;

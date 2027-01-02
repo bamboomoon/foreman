@@ -202,7 +202,15 @@ export interface Turn {
   report?: string;
 }
 
+export interface TriageVerdict {
+  issue: number;
+  decision: TriageDecision;
+  severity: TriageSeverity;
+  report: string;
+}
+
 export type Outcome =
+  | { kind: "triageBatch"; results: TriageVerdict[] }
   | { kind: "finished" }
   | { kind: "declined" }
   | { kind: "question" }

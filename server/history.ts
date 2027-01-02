@@ -46,6 +46,7 @@ const OUTCOME: Record<Exclude<Outcome["kind"], "verdict">, { kind: TicketEvent["
   crashed: { kind: "broken", text: "中断了，没有结果" },
   paused: { kind: "work", text: "已暂停" },
   triage: { kind: "work", text: "已分诊" },
+  triageBatch: { kind: "work", text: "已返回批量分诊结果" },
   malformed: { kind: "broken", text: "没有给出结论" },
 };
 type View = Record<string, { model: string; turns?: Record<string, { at: Time; endedAt?: Time; fallback?: "quota" | "failed" }> }>;

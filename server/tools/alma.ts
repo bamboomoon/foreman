@@ -103,7 +103,19 @@ export class AlmaTool implements Tool {
   }
 
   async archive(place: string): Promise<void> {
-    await this.alma.archive(place);
+    // Alma 删除子工作树时把会话的 workspaceId 清空。仅接回本次归档前仍属于这里的程序会话。
+    const owned = (await this.threads(place)).filter((t) => /^foreman:[^:]+:(job|triage):/.test(t.metadata?.foreman ?? ""));
+    const workspace = await this.alma.archive(place);
+    if (!workspace?.parentWorkspaceId) return;
+    const results = await Promise.allSettled(owned.map(async (thread) => {
+      const path = `/api/threads/${thread.id}`;
+      const current = threadSchema.parse(await this.request("GET", path));
+      if (current.workspaceId !== null || current.metadata?.foreman !== thread.metadata?.foreman) return;
+      const updated = threadSchema.parse(await this.request("PUT", path, { workspaceId: workspace.parentWorkspaceId }));
+      if (updated.workspaceId !== workspace.parentWorkspaceId) throw new Error(`会话“${thread.title}”未能归回原项目`);
+    }));
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   // ---- 会话 ----

@@ -50,11 +50,15 @@ export interface LocalRun {
   clean: boolean;
 }
 
-/** Bug 自动分诊的一次运行，记在本机记录里 */
-export interface TriageMark {
+export interface TriageMember {
   issue: number;
   title: string;
   triggerAt: Time;
+}
+
+/** 首张单的编号和触发时间固定作为批次标识，兼容旧单张工作区。 */
+export interface TriageMark extends TriageMember {
+  others?: TriageMember[];
   head: string;
   timeout: Time;
 }
@@ -102,6 +106,7 @@ export interface Sessions {
   settleRun(run: LocalRun, options?: { keep?: boolean }): Promise<void>;
   /** 本机还没收尾的 Bug 自动分诊 */
   triages?(): Promise<LocalTriage[]>;
+  prepareTriage?(mark: TriageMark, branch: string): Promise<void>;
   startTriage?(mark: TriageMark, branch: string, launch: { key: string; agent: Agent; title: string; text: string; fallbackReason?: "quota" | "failed" }): Promise<void>;
   sendTriage?(session: string, key: string, text: string): Promise<void>;
   settleTriage?(triage: LocalTriage, options?: { keep?: boolean }): Promise<void>;

@@ -148,6 +148,7 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
     const issues = new Map(initial.map((i) => [i.number, i]));
     const active = new Map<string, { mark: TriageMark; workspaceId: string; sessions: Session[]; clean: boolean; settled?: { keep?: boolean } }>();
     const logs: string[] = [];
+    const prompts: string[] = [];
 
     const forge: Forge = {
       words: { platform: "GitHub", cli: "gh", pr: "PR" },
@@ -255,6 +256,7 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
           .filter(([k]) => k.startsWith(`${machineId}:`))
           .map(([, v]) => ({ mark: v.mark, workspaceId: v.workspaceId, sessions: v.sessions, quota: {}, clean: v.clean })),
       startTriage: async (mark, _branch, launch) => {
+        prompts.push(launch.text);
         const key = `${machineId}:${mark.issue}`;
         const existing = active.get(key) ?? { mark, workspaceId: `ws-${machineId}-${mark.issue}`, sessions: [], clean: true };
         existing.sessions.push({
@@ -267,7 +269,8 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
         });
         active.set(key, existing);
       },
-      sendTriage: async (sessionId, key) => {
+      sendTriage: async (sessionId, key, text) => {
+        prompts.push(text);
         for (const item of active.values()) {
           const s = item.sessions.find((x) => x.id === sessionId);
           if (s) {
@@ -307,8 +310,104 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
       s.turns.at(-1)!.report = report;
     };
 
-    return { issues, active, logs, runner, makeProject, finishLatest, advance: (ms: number) => { now += ms; } };
+    return { issues, active, logs, prompts, runner, makeProject, finishLatest, advance: (ms: number) => { now += ms; } };
   }
+
+  const batch = (count: number): FakeIssue[] => Array.from({ length: count }, (_, i) => ({
+    ...candidate({ number: i + 1 }), claims: [], comments: [],
+  }));
+  const ctx = { machine: { id: "m1", name: "一号机" }, pause: "off" as const };
+  const verdict = (issue: number) => ({ issue, decision: "queue" as const, severity: "p1" as const, report: `证据 ${issue}` });
+
+  it("41 张按 20、20、1 共用会话，跨页累计放行上限，逐张保留报告", async () => {
+    assert.equal(defaultTriage().batchSize, 20);
+    for (const batchSize of [0, 21, 1.5]) assert.equal(teamSchema.safeParse({ triage: { batchSize } }).success, false);
+    const h = harness(batch(41), { triage: { dailyLimit: 21 } });
+    const p = h.makeProject("m1");
+    await h.runner.round(p, ctx);
+    for (const first of [1, 21, 41]) {
+      assert.equal(h.active.size, 1);
+      const { mark, sessions } = h.active.get(`m1:${first}`)!;
+      const issues = [mark, ...mark.others ?? []].map((m) => m.issue);
+      assert.deepEqual(issues, Array.from({ length: Math.min(20, 42 - first) }, (_, i) => i + first));
+      assert.equal(sessions.length, 1);
+      for (const n of issues) assert.equal(h.runner.viewOf(p.repo, n)?.sessionId, sessions[0]!.id);
+      h.finishLatest("m1", first, issues.length === 1 ? { kind: "triage", decision: "skip", severity: "low" }
+        : { kind: "triageBatch", results: issues.map(verdict).reverse() });
+      await h.runner.round(p, ctx);
+    }
+    assert.equal(h.prompts.length, 3);
+    assert.equal(h.active.size, 0);
+    for (const [n, i] of h.issues) {
+      assert.equal(i.comments.length, 1);
+      assert.ok(i.labels["auto:bug-triaged"]);
+      assert.ok(i.labels[n <= 21 ? "auto:queued" : n <= 40 ? "auto:bug-pending" : "auto:bug-skipped"]);
+      if (n <= 40) assert.ok(i.comments[0]!.includes(`证据 ${n}`));
+    }
+  });
+
+  it("部分结果只追问缺项，重启后只重试未完成的编号，外部单和已完成单不受影响", async () => {
+    const h = harness(batch(3), { asks: 1, retries: 1 });
+    const p = h.makeProject("m1");
+    await h.runner.round(p, ctx);
+    h.finishLatest("m1", 1, { kind: "triageBatch", results: [verdict(1), verdict(99)] });
+    await h.runner.round(p, ctx);
+    assert.match(h.prompts[1]!, /#2、#3/);
+    assert.doesNotMatch(h.prompts[1]!, /#1\b/);
+    assert.equal(h.runner.viewOf(p.repo, 1), undefined);
+    const resumed = new TriageRunner({ log: () => {}, wait: async () => {}, now: () => BASE_NOW + 100 });
+    h.finishLatest("m1", 1, { kind: "triageBatch", results: [verdict(1), verdict(2)] });
+    await resumed.round(p, ctx);
+    assert.match(h.prompts[2]!, /#3/);
+    assert.doesNotMatch(h.prompts[2]!, /#[12]\b/);
+    h.finishLatest("m1", 1, { kind: "triageBatch", results: [verdict(3)] });
+    await resumed.round(p, ctx);
+    assert.equal(h.active.size, 0);
+    assert.deepEqual([...h.issues.values()].map((i) => i.comments.length), [1, 1, 1]);
+  });
+
+  it("准备工作树期间有人接管，只启动仍有效的单，写回时再检查余下各单", async () => {
+    const h = harness(batch(5), { triage: { dailyLimit: 2, prompt: "请核实主干代码。" } });
+    const p = h.makeProject("m1");
+    p.sessions.prepareTriage = async () => { h.issues.get(1)!.labels["auto:queued"] = BASE_NOW; };
+    await h.runner.round(p, ctx);
+    assert.equal(h.runner.viewOf(p.repo, 1), undefined);
+    assert.equal(h.issues.get(1)!.claims.length, 0);
+    assert.doesNotMatch(h.prompts[0]!, /#1\b/);
+    assert.match(h.prompts[0]!, /#2、#3、#4、#5/);
+    const write = p.forge.triageResult!;
+    p.forge.triageResult = async (...args) => {
+      await write(...args);
+      if (args[0] === 2) {
+        h.issues.get(3)!.labels["auto:queued"] = BASE_NOW;
+        h.issues.get(4)!.entryLabels = {};
+        p.forge.triageDailyCount = async () => 2;
+      }
+    };
+    h.finishLatest("m1", 1, { kind: "triageBatch", results: [1, 2, 3, 4, 5].map(verdict) });
+    await h.runner.round(p, ctx);
+    assert.deepEqual([...h.issues.values()].map((i) => i.comments.length), [0, 1, 0, 0, 1]);
+    assert.equal(h.issues.get(5)!.triage[0]!.downgraded, "daily_limit");
+    assert.ok([...h.issues.values()].every((i) => !i.labels["auto:bug-triaging"] && !i.claims.length));
+  });
+
+  it("多机抢批次，逐张复核归属、关闭、人工接管，仅剩的单仍能落结论", async () => {
+    const h = harness(batch(5), { triage: { batchSize: 4 } });
+    const p = h.makeProject("m1");
+    const other = h.makeProject("m2");
+    const second = new TriageRunner({ log: () => {}, wait: async () => {}, now: () => BASE_NOW });
+    await Promise.all([h.runner.round(p, ctx), second.round(other, { ...ctx, machine: { id: "m2", name: "二" } })]);
+    assert.equal(h.active.size, 1);
+    assert.equal(h.active.get("m1:1")!.mark.others!.length, 3);
+    h.issues.get(1)!.open = false;
+    h.issues.get(2)!.labels["auto:queued"] = BASE_NOW;
+    h.issues.get(3)!.claims[0]!.machine = "m2";
+    h.finishLatest("m1", 1, { kind: "triageBatch", results: [1, 2, 3, 4, 5].map(verdict) });
+    await h.runner.round(p, ctx);
+    assert.deepEqual([...h.issues.values()].map((i) => i.comments.length), [0, 0, 0, 1, 0]);
+    assert.ok(h.issues.get(3)!.labels["auto:bug-triaging"]);
+    assert.ok(h.active.has("m1:5"));
+  });
 
   it("多机并发抢同一张 Bug 单：只有编号最小的获胜并启动分诊，落选清掉认领", async () => {
     const h = harness([{ number: 10, title: "崩溃", open: true, entryLabels: { "auto:qa": BASE_NOW - 1000 }, labels: { "auto:qa": BASE_NOW - 1000 }, triage: [], claims: [], comments: [] }]);
