@@ -276,7 +276,8 @@ export class Engine {
     if (command === "close") await project.forge.closeIssue(issueNum);
     else {
       if (command === "retriage") {
-        const at = String(Date.now());
+        const last = task.triage?.at(-1);
+        const at = String(Math.max(Date.now(), (last?.triggerAt ?? 0) + 1, (last?.at ?? 0) + 1));
         await project.forge.note(issueNum, "retriage", at, "已请求重新进行 Bug 自动分诊。");
       }
       const { target, add, remove } = labelChange(task, command);

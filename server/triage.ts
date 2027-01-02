@@ -40,29 +40,16 @@ export function dayStartAt(now: Time, timezone: string): Time {
   return wallDay - (wallClock(guess, timezone) - guess);
 }
 
-/** 保存团队设置时维护分诊启用时间：首次启用或从关闭重新启用时记下当前时间，防止历史旧单涌入 */
-export function completeTriage(next: TriageSettings, before: TriageSettings | undefined, now: Time): TriageSettings {
-  if (next.mode === "off") return { ...next, since: before?.since ?? next.since };
-  const turnedOn = !before || before.mode === "off" || (before.since ?? 0) === 0;
-  return { ...next, since: turnedOn ? now : before.since };
-}
-
-/**
- * 判断一张候选 Issue 现在是否应该进入自动分诊；应该就返回触发时间（入口标签或重分诊时间的最新值），否则返回 undefined。
- */
-export function triageTriggerAt(candidate: TriageCandidate, config: { labels: string[]; since: Time }): Time | undefined {
-  if (!candidate.open || candidate.internal) return undefined;
-  // 已经有任意分诊或开发状态标签时，不再触发分诊
+/** 标签时间只用于排序和多机认领。已有结论后，只有新的明确重分诊请求能再触发。 */
+export function triageTriggerAt(candidate: TriageCandidate, config: Pick<TriageSettings, "labels">): Time | undefined {
+  if (!candidate.open || candidate.internal || candidate.labels["auto:bug-triaged"] !== undefined) return undefined;
   if (ISSUE_STATUS.some((label) => candidate.labels[label] !== undefined)) return undefined;
-  const matched = config.labels
-    .map((label) => candidate.entryLabels[label])
-    .filter((at): at is Time => at !== undefined);
+  const matched = config.labels.map((label) => candidate.entryLabels[label]).filter((at) => at !== undefined);
   if (!matched.length) return undefined;
-  const triggerAt = Math.max(...matched, candidate.retriageAt ?? -Infinity);
-  if (config.since > 0 && triggerAt <= config.since) return undefined;
   const last = candidate.triage.at(-1);
-  if (last && triggerAt <= last.triggerAt) return undefined;
-  return triggerAt;
+  const request = candidate.retriageAt;
+  if (last && (request === undefined || request <= Math.max(last.at, last.triggerAt))) return undefined;
+  return Math.max(...matched, request ?? 0);
 }
 
 export interface ResolvedTriage {
@@ -188,7 +175,7 @@ export class TriageRunner {
 
     const candidates = await forge.triageCandidates(triage.labels);
     const eligible = candidates
-      .map((candidate) => ({ candidate, triggerAt: triageTriggerAt(candidate, { labels: triage.labels, since: triage.since }) }))
+      .map((candidate) => ({ candidate, triggerAt: triageTriggerAt(candidate, triage) }))
       .filter((x): x is { candidate: TriageCandidate; triggerAt: Time } => x.triggerAt !== undefined)
       .sort((a, b) => a.triggerAt - b.triggerAt || a.candidate.number - b.candidate.number);
 
@@ -208,7 +195,7 @@ export class TriageRunner {
     const candidates = await forge.triageCandidates(triage.labels);
     const nextKeys = new Set<string>();
     for (const c of candidates) {
-      const triggerAt = triageTriggerAt(c, { labels: triage.labels, since: triage.since });
+      const triggerAt = triageTriggerAt(c, triage);
       if (triggerAt === undefined) continue;
       const key = `${project.repo}#${c.number}@${triggerAt}`;
       nextKeys.add(key);
@@ -235,9 +222,9 @@ export class TriageRunner {
       return false;
     }
 
-    // 二次核对标签，避免等待期间被人手动改了状态
-    const fresh = (await forge.read(`issue:${number}`)).task;
-    if (!fresh.issue?.open || ISSUE_STATUS.some((l) => fresh.issue!.labels[l] !== undefined)) {
+    // 等待认领期间入口、人工标记或结论都可能变化，只能启动刚才认领的那一轮。
+    const [fresh] = await forge.triageCandidates!(triage.labels, number);
+    if (!fresh || fresh.number !== number || triageTriggerAt(fresh, triage) !== triggerAt) {
       if (mine.length) await forge.dropRunClaims(mine);
       return false;
     }
@@ -351,6 +338,14 @@ export class TriageRunner {
     }
 
     if (outcome?.kind === "triage") {
+      // 评论成功后写标签可能中断。沿用本轮已记录的放行结果，避免重复计入每日上限。
+      const saved = current.triage?.at(-1);
+      if (saved && saved.triggerAt === mark.triggerAt && saved.machine === ctx.machine.id &&
+          saved.decision === outcome.decision && saved.severity === outcome.severity && saved.autoQueued !== undefined) {
+        const queued = saved.autoQueued === true && outcome.decision === "queue" && triage.mode === "auto";
+        const target = queued ? "auto:queued" : outcome.decision === "skip" ? "auto:bug-skipped" : "auto:bug-pending";
+        return { done: await this.finish(project, item, target, saved.severity) };
+      }
       return { done: await this.conclude(project, ctx, item, outcome.decision, outcome.severity, turn?.report ?? "") };
     }
 
@@ -437,7 +432,7 @@ export class TriageRunner {
     severity: TriageSeverity,
     report: string,
   ): Promise<true> {
-    const { forge, sessions, triage } = project;
+    const { forge, triage } = project;
     const { mark } = item;
     const now = this.o.now();
     const dayStart = dayStartAt(now, triage.timezone);
@@ -463,10 +458,16 @@ export class TriageRunner {
     });
     // 先发结论评论，再先加目标标签后减 auto:bug-triaging，最后删认领并归档
     await forge.triageResult!(mark.issue, record, body);
-    await forge.label(mark.issue, [resolved.targetLabel], ["auto:bug-triaging", "auto:quota"]);
+    return this.finish(project, item, resolved.targetLabel, severity);
+  }
+
+  private async finish(project: TriageProject, item: LocalTriage, target: ResolvedTriage["targetLabel"], severity: TriageSeverity): Promise<true> {
+    const { forge, sessions } = project;
+    const { mark } = item;
+    await forge.label(mark.issue, [target, "auto:bug-triaged"], ["auto:bug-triaging", "auto:quota"]);
     await this.dropClaims(forge, mark.issue, mark.triggerAt);
     await sessions.settleTriage!(item, { keep: false });
-    this.say(project, mark.issue, `分诊完成：${resolved.targetLabel}（${severity}）`);
+    this.say(project, mark.issue, `分诊完成：${target}（${severity}）`);
     return true;
   }
 

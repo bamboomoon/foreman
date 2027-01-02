@@ -42,7 +42,7 @@ export interface PrNode extends Commented {
 }
 
 const time = (iso: string): Time => Date.parse(iso);
-const ALL_LABELS = [...ISSUE_STATUS, ...PR_STATUS, "auto:qa", "auto:bug", "auto:pr", "auto:resume", "auto:release", "auto:quota"] as const;
+const ALL_LABELS = [...ISSUE_STATUS, ...PR_STATUS, "auto:qa", "auto:bug", "auto:bug-triaged", "auto:pr", "auto:resume", "auto:release", "auto:quota"] as const;
 const isPerson = (author: Author | null) => author?.__typename !== "Bot";
 
 export const workBranch = (issue: number, round: number) => `auto/issue-${issue}${round > 1 ? `-r${round}` : ""}`;
@@ -380,15 +380,28 @@ export class GitHub implements Forge {
     return (await this.rest<{ number: number }>("POST", "issues", { title, body }))!.number;
   }
 
-  async triageCandidates(labels: string[]): Promise<TriageCandidate[]> {
+  private async *issuePages<T extends Commented>(filter: string, fields: string): AsyncGenerator<T> {
+    let after: string | null = null;
+    do {
+      const { issues }: { issues: Page<T> } = await this.query(
+        `issues(first: 100, after: $after, ${filter}, orderBy: {field: UPDATED_AT, direction: DESC}) {
+          pageInfo { hasNextPage endCursor } nodes { ${fields} }
+        }`,
+        ", $after: String", { after },
+      );
+      yield* issues.nodes;
+      after = issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null;
+    } while (after);
+  }
+
+  async triageCandidates(labels: string[], number?: number): Promise<TriageCandidate[]> {
     if (!labels.length) return [];
-    const quote = (names: readonly string[]) => names.map((n) => JSON.stringify(n)).join(", ");
     const fields = `number title url body state ${LABELS} ${COMMENTS} ${EVENTS("LABELED_EVENT")}`;
-    const { issues } = await this.query<{ issues: Nodes<IssueNode> }>(
-      `issues(states: OPEN, first: 100, labels: [${quote(labels)}], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ${fields} } }`,
-    );
+    const rows = number === undefined
+      ? this.issuePages<IssueNode>(`states: OPEN, labels: ${JSON.stringify(labels)}`, fields)
+      : [(await this.query<{ issue: IssueNode }>(`issue(number: $number) { ${fields} }`, ", $number: Int!", { number })).issue];
     const results: TriageCandidate[] = [];
-    for (const raw of issues.nodes) {
+    for await (const raw of rows) {
       const node = await this.complete(raw);
       const notes = notesIn(node.comments.nodes);
       const retriage = notes["retriage"] ? Number(notes["retriage"]) : undefined;
@@ -409,13 +422,9 @@ export class GitHub implements Forge {
 
   async triageDailyCount(dayStart: Time): Promise<number> {
     const since = new Date(dayStart).toISOString();
-    const { issues } = await this.query<{ issues: Nodes<Commented> }>(
-      `issues(first: 100, filterBy: { since: $since }, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number ${LABELS} ${COMMENTS} } }`,
-      ", $since: DateTime!",
-      { since },
-    );
+    const rows = this.issuePages<Commented>(`filterBy: { since: "${since}" }`, `number ${LABELS} ${COMMENTS}`);
     let count = 0;
-    for (const raw of issues.nodes) {
+    for await (const raw of rows) {
       const node = await this.complete(raw);
       if (triageIn(node.comments.nodes).some((r) => r.autoQueued && r.at >= dayStart)) count++;
     }
@@ -467,6 +476,7 @@ const LABEL_HELP: Record<(typeof ALL_LABELS)[number], string> = {
   "auto:qa": "每日 QA 巡检发现的问题（来源标记，默认作为分诊入口之一）",
   "auto:bug": "人/QA/脚本打：显式交给 Bug 自动分诊",
   "auto:bug-triaging": "程序：正在进行 Bug 自动分诊",
+  "auto:bug-triaged": "程序或人：已分诊，跳过自动分诊，保留至明确请求重新分诊",
   "auto:bug-pending": "程序：分诊完成，待人拍板",
   "auto:bug-skipped": "程序或人：细枝末叶或低性价比，跳过不自动修复",
   "auto:queued": "人或分诊打：开始做；没有 PR 就停下时，继续",

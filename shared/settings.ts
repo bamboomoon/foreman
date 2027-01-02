@@ -65,8 +65,6 @@ const triage = z.object({
   fallback: agent.extend({ prompt: triagePrompt }).optional(),
   prompt: triagePrompt,
   timeoutMinutes: minutes(30),
-  /** 首次启用或重启分诊的时间（由程序自动记录），只处理晚于它的入口标签 */
-  since: z.number().default(0),
 });
 export type TriageSettings = z.output<typeof triage>;
 

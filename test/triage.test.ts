@@ -6,7 +6,7 @@ import type { Forge, Snapshot, TriageCandidate, TriageClaim } from "../server/fo
 import { ISSUE_STATUS, type Agent, type Label, type Outcome, type Ref, type Session, type Task, type Time, type TriageRecord } from "../server/model.ts";
 import { autoQueuedSeverity, newTaskRank, plan } from "../server/scheduler.ts";
 import type { LocalTriage, Sessions, TriageMark } from "../server/sessions/sessions.ts";
-import { completeTriage, dayStartAt, resolveTriageOutcome, TriageRunner, triageTriggerAt, type TriageProject } from "../server/triage.ts";
+import { dayStartAt, resolveTriageOutcome, TriageRunner, triageTriggerAt, type TriageProject } from "../server/triage.ts";
 
 const MINUTE = 60_000;
 const BASE_NOW = Date.UTC(2026, 11, 29, 9, 0, 0);
@@ -14,7 +14,6 @@ const BASE_NOW = Date.UTC(2026, 11, 29, 9, 0, 0);
 const defaultTriage = (over: Partial<TriageSettings> = {}): TriageSettings => ({
   ...teamSchema.parse({}).triage,
   mode: "auto",
-  since: BASE_NOW - 10 * MINUTE,
   ...over,
 });
 
@@ -31,11 +30,12 @@ const candidate = (over: Partial<TriageCandidate> = {}): TriageCandidate => ({
 });
 
 describe("Bug 自动分诊纯规则", () => {
-  it("筛选入口标签：校验 since、状态标签、内部 Issue 与重分诊时间戳", () => {
-    const cfg = { labels: ["auto:qa", "auto:bug"], since: 1000 };
+  it("筛选历史开放单，排除状态标签、已分诊标记和内部单", () => {
+    const cfg = { labels: ["auto:qa", "auto:bug"] };
     assert.equal(triageTriggerAt(candidate({ entryLabels: { "auto:qa": 1200 }, labels: { "auto:qa": 1200 } }), cfg), 1200);
-    // 早于启用时间 since 的历史旧单不触发
-    assert.equal(triageTriggerAt(candidate({ entryLabels: { "auto:qa": 900 }, labels: { "auto:qa": 900 } }), cfg), undefined);
+    assert.equal(triageTriggerAt(candidate({ entryLabels: { "auto:qa": 0 } }), cfg), 0);
+    assert.equal(triageTriggerAt(candidate({ entryLabels: { bug: 900 } }), cfg), undefined);
+    assert.equal(triageTriggerAt(candidate({ labels: { "auto:bug-triaged": 0 }, retriageAt: BASE_NOW }), cfg), undefined);
     // 已有任意开发/分诊状态标签的不触发
     for (const status of ISSUE_STATUS) {
       assert.equal(triageTriggerAt(candidate({ entryLabels: { "auto:bug": 2000 }, labels: { "auto:bug": 2000, [status]: 2000 } }), cfg), undefined);
@@ -43,9 +43,14 @@ describe("Bug 自动分诊纯规则", () => {
     // 内部 Issue 或已关闭不触发
     assert.equal(triageTriggerAt(candidate({ internal: true, entryLabels: { "auto:qa": 2000 }, labels: {} }), cfg), undefined);
     assert.equal(triageTriggerAt(candidate({ open: false, entryLabels: { "auto:qa": 2000 }, labels: {} }), cfg), undefined);
-    // 相同触发时间已分诊过不再触发，点击重新分诊（retriageAt 更新）后再次触发
+  });
+
+  it("旧结论不因补打入口或移除状态而失效，重分诊请求只消费一次", () => {
+    const cfg = { labels: ["auto:qa"] };
     const done: TriageRecord = { decision: "skip", severity: "low", triggerAt: 1200, at: 1250, machine: "m1" };
-    assert.equal(triageTriggerAt(candidate({ entryLabels: { "auto:qa": 1200 }, labels: {}, triage: [done] }), cfg), undefined);
+    assert.equal(triageTriggerAt(candidate({ triage: [done] }), cfg), undefined);
+    assert.equal(triageTriggerAt(candidate({ triage: [done], retriageAt: 1220 }), cfg), undefined);
+    assert.equal(triageTriggerAt(candidate({ triage: [done, { ...done, triggerAt: 1500, at: 1600 }], retriageAt: 1500 }), cfg), undefined);
     assert.equal(triageTriggerAt(candidate({ entryLabels: { "auto:qa": 1200 }, labels: {}, triage: [done], retriageAt: 1500 }), cfg), 1500);
   });
 
@@ -57,17 +62,10 @@ describe("Bug 自动分诊纯规则", () => {
     assert.deepEqual(resolveTriageOutcome("queue", "p1", { mode: "auto", dailyLimit: 3 }, 3), { targetLabel: "auto:bug-pending", autoQueued: false, downgraded: "daily_limit" });
   });
 
-  it("completeTriage 只在首次启用或关闭后重开时刷新 since", () => {
-    const off = defaultTriage({ mode: "off", since: 0 });
-    const first = completeTriage({ ...off, mode: "suggest" }, off, 5000);
-    assert.equal(first.since, 5000);
-    // suggest 切到 auto 不重置 since
-    const upgraded = completeTriage({ ...first, mode: "auto" }, first, 9000);
-    assert.equal(upgraded.since, 5000);
-    // 关闭再重开会刷新 since
-    const closed = completeTriage({ ...upgraded, mode: "off" }, upgraded, 10_000);
-    const reopened = completeTriage({ ...closed, mode: "auto" }, closed, 15_000);
-    assert.equal(reopened.since, 15_000);
+  it("读取旧设置时丢弃分诊 since，重启后同样补查旧单", () => {
+    const { triage } = teamSchema.parse({ triage: { mode: "auto", since: BASE_NOW } });
+    assert.ok(!("since" in triage));
+    assert.equal(triageTriggerAt(candidate(), triage), BASE_NOW - MINUTE);
   });
 
   it("dayStartAt 按指定时区算自然日 00:00", () => {
@@ -141,6 +139,7 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
     triage: TriageRecord[];
     claims: TriageClaim[];
     comments: string[];
+    retriageAt?: Time;
   }
 
   function harness(initial: FakeIssue[], opts: { dailyUsed?: number; triage?: Partial<TriageSettings>; dryRun?: boolean; asks?: number; retries?: number } = {}) {
@@ -195,8 +194,8 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
       },
       createIssue: async () => 1,
       inspect: async () => ({ trunk: "main", problems: [] }),
-      triageCandidates: async (labels) =>
-        [...issues.values()].map((i): TriageCandidate => ({
+      triageCandidates: async (labels, number) =>
+        [...issues.values()].filter((i) => number === undefined || i.number === number).map((i): TriageCandidate => ({
           number: i.number,
           title: i.title,
           url: `https://github.com/o/r/issues/${i.number}`,
@@ -204,6 +203,7 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
           entryLabels: Object.fromEntries(Object.entries(i.entryLabels).filter(([k]) => labels.includes(k))),
           labels: { ...i.labels },
           triage: [...i.triage],
+          retriageAt: i.retriageAt,
           internal: false,
         })),
       triageDailyCount: async (dayStart) => {
@@ -324,6 +324,7 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
     const winner = [...h.active.keys()][0]!.split(":")[0]!;
     h.finishLatest(winner, 10, { kind: "triage", decision: "queue", severity: "p0" }, "主干崩溃已核实");
     await h.runner.round(winner === "m1" ? p1 : p2, { machine: { id: winner, name: winner }, pause: "off" });
+    assert.ok(h.issues.get(10)!.labels["auto:bug-triaged"] !== undefined);
     assert.ok(h.issues.get(10)!.labels["auto:queued"] !== undefined);
     assert.equal(h.issues.get(10)!.labels["auto:bug-triaging"], undefined);
     assert.equal(h.issues.get(10)!.claims.length, 0);
@@ -339,6 +340,7 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
     await h1.runner.round(p1, { machine: { id: "m1", name: "一号机" }, pause: "off" });
     h1.finishLatest("m1", 11, { kind: "triage", decision: "queue", severity: "p1" }, "真实报错");
     await h1.runner.round(p1, { machine: { id: "m1", name: "一号机" }, pause: "off" });
+    assert.ok(h1.issues.get(11)!.labels["auto:bug-triaged"] !== undefined);
     assert.ok(h1.issues.get(11)!.labels["auto:bug-pending"] !== undefined);
     assert.equal(h1.issues.get(11)!.labels["auto:queued"], undefined);
     assert.equal(h1.issues.get(11)!.triage.at(-1)?.downgraded, "daily_limit");
@@ -351,6 +353,7 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
     await h2.runner.round(p2, { machine: { id: "m1", name: "一号机" }, pause: "off" });
     h2.finishLatest("m1", 12, { kind: "triage", decision: "skip", severity: "low" }, "极端非正常操作，性价比低");
     await h2.runner.round(p2, { machine: { id: "m1", name: "一号机" }, pause: "off" });
+    assert.ok(h2.issues.get(12)!.labels["auto:bug-triaged"] !== undefined);
     assert.ok(h2.issues.get(12)!.labels["auto:bug-skipped"] !== undefined);
     assert.equal(h2.issues.get(12)!.open, true);
   });
@@ -379,8 +382,84 @@ describe("TriageRunner 多机抢单、落结论与异常切换", () => {
     // 备用模型正常给出 P2 ask 结论 → 打 auto:bug-pending
     h.finishLatest("m1", 13, { kind: "triage", decision: "ask", severity: "p2" }, "设计稿对齐偏差");
     await h.runner.round(p, ctx);
+    assert.ok(h.issues.get(13)!.labels["auto:bug-triaged"] !== undefined);
     assert.ok(h.issues.get(13)!.labels["auto:bug-pending"] !== undefined);
     assert.equal(h.issues.get(13)!.triage.at(-1)?.severity, "p2");
+  });
+
+  it("关闭期间的旧单重新开启后补查，人工排除和已有结论不会被重复认领", async () => {
+    const h = harness([
+      { ...candidate({ number: 1, labels: { "auto:bug-triaged": 1 } }), claims: [], comments: [] },
+      { ...candidate({ number: 2, entryLabels: { "auto:qa": 1 } }), claims: [], comments: [] },
+    ]);
+    const p = h.makeProject("m1");
+    const ctx = { machine: { id: "m1", name: "一号机" }, pause: "off" as const };
+    p.triage.mode = "off";
+    await h.runner.round(p, ctx);
+    assert.equal(h.active.size, 0);
+    p.triage.mode = "auto";
+    await h.runner.round(p, ctx);
+    assert.ok(h.active.has("m1:2"));
+    h.finishLatest("m1", 2, { kind: "triage", decision: "ask", severity: "p2" });
+    await h.runner.round(p, ctx);
+    const issue = h.issues.get(2)!;
+    delete issue.labels["auto:bug-pending"];
+    delete issue.labels["auto:bug-triaged"];
+    issue.entryLabels["auto:qa"] = BASE_NOW + 1;
+    await h.runner.round(p, ctx);
+    assert.equal(h.active.size, 0);
+    issue.retriageAt = BASE_NOW + 2;
+    const p2 = h.makeProject("m2");
+    await Promise.all([h.runner.round(p, ctx), h.runner.round(p2, { ...ctx, machine: { id: "m2", name: "二号机" } })]);
+    assert.equal(h.active.size, 1);
+    assert.equal([...h.active.values()][0]?.mark.triggerAt, issue.retriageAt);
+    assert.equal(h.issues.get(1)!.claims.length, 0);
+  });
+
+  it("抢单期间人工排除、移除入口或出现结论时放弃认领", async () => {
+    for (const change of [
+      (i: FakeIssue) => { i.labels["auto:bug-triaged"] = BASE_NOW; },
+      (i: FakeIssue) => { i.entryLabels = {}; },
+      (i: FakeIssue) => { i.triage.push({ decision: "skip", severity: "low", machine: "m2", triggerAt: 1, at: BASE_NOW }); },
+    ]) {
+      const h = harness([{ ...candidate(), claims: [], comments: [] }]);
+      const runner = new TriageRunner({ log: () => {}, wait: async () => change(h.issues.get(10)!), now: () => BASE_NOW });
+      await runner.round(h.makeProject("m1"), { machine: { id: "m1", name: "一号机" }, pause: "off" });
+      assert.equal(h.active.size, 0);
+      assert.equal(h.issues.get(10)!.claims.length, 0);
+    }
+  });
+
+  it("发结论后断网，恢复时只补标签，不再发评论或把最后一个放行名额降级", async () => {
+    const h = harness([{ ...candidate(), claims: [], comments: [] }], { triage: { dailyLimit: 1 } });
+    const p = h.makeProject("m1");
+    const ctx = { machine: { id: "m1", name: "一号机" }, pause: "off" as const };
+    await h.runner.round(p, ctx);
+    h.finishLatest("m1", 10, { kind: "triage", decision: "queue", severity: "p1" });
+    const write = p.forge.label;
+    p.forge.label = async () => { throw new Error("断网"); };
+    await h.runner.round(p, ctx);
+    const issue = h.issues.get(10)!;
+    assert.equal(issue.comments.length, 1);
+    assert.equal(issue.labels["auto:bug-triaged"], undefined);
+    p.forge.label = write;
+    await h.runner.round(p, ctx);
+    assert.equal(issue.comments.length, 1);
+    assert.ok(issue.labels["auto:queued"] !== undefined);
+    assert.ok(issue.labels["auto:bug-triaged"] !== undefined);
+    assert.equal(issue.labels["auto:bug-pending"], undefined);
+    assert.equal(h.active.size, 0);
+  });
+
+  it("分诊失败转待拍板，不能加已分诊标签", async () => {
+    const h = harness([{ ...candidate(), claims: [], comments: [] }], { asks: 0, retries: 0 });
+    const p = h.makeProject("m1");
+    const ctx = { machine: { id: "m1", name: "一号机" }, pause: "off" as const };
+    await h.runner.round(p, ctx);
+    h.finishLatest("m1", 10, { kind: "malformed" });
+    await h.runner.round(p, ctx);
+    assert.ok(h.issues.get(10)!.labels["auto:bug-pending"] !== undefined);
+    assert.equal(h.issues.get(10)!.labels["auto:bug-triaged"], undefined);
   });
 
   it("只读试跑不改标签、不发认领评论、不开会话", async () => {

@@ -189,7 +189,7 @@ describe("面板的显示", () => {
 
     const pending = task({
       claims: [],
-      issue: { open: true, labels: { "auto:bug-pending": 600 }, dependencies: [], hasOpenChildren: false },
+      issue: { open: true, labels: { "auto:bug-pending": 600, "auto:bug-triaged": 600, "auto:qa": 450 }, dependencies: [], hasOpenChildren: false },
       triage: [{ decision: "ask", severity: "p2", triggerAt: 500, at: 600, machine: "m", report: "设计稿偏差" }],
     });
     const pc = card(pending)!;
@@ -198,6 +198,8 @@ describe("面板的显示", () => {
     assert.deepEqual(pc.commands, ["approve", "skip", "retriage", "close"]);
     assert.deepEqual(labelChange(pending, "approve"), { target: "issue", add: ["auto:queued"], remove: ["auto:bug-pending", "auto:bug-skipped", "auto:bug-triaging"] });
     assert.deepEqual(labelChange(pending, "skip"), { target: "issue", add: ["auto:bug-skipped"], remove: ["auto:bug-pending", "auto:bug-triaging"] });
+
+    assert.deepEqual(labelChange(pending, "retriage"), { target: "issue", add: [], remove: ["auto:bug-triaging", "auto:bug-triaged", "auto:bug-pending", "auto:bug-skipped"] });
 
     const skipped = task({
       claims: [],

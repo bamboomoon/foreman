@@ -30,6 +30,7 @@ function bugOf(task: Task): Card["bug"] {
     last ||
     labels?.["auto:qa"] !== undefined ||
     labels?.["auto:bug"] !== undefined ||
+    labels?.["auto:bug-triaged"] !== undefined ||
     labels?.["auto:bug-triaging"] !== undefined ||
     labels?.["auto:bug-pending"] !== undefined ||
     labels?.["auto:bug-skipped"] !== undefined,
@@ -377,7 +378,8 @@ export function labelChange(task: Task, command: Exclude<Command, "close">): { t
     case "skip":
       return { target: "issue", add: ["auto:bug-skipped"], remove: ["auto:bug-pending", "auto:bug-triaging"] };
     case "retriage":
-      return { target: "issue", add: [], remove: ["auto:bug-pending", "auto:bug-skipped", "auto:bug-triaging"] };
+      // 清掉待拍板/跳过后其他机器即可认领，之后不能再移除“分诊中”。
+      return { target: "issue", add: [], remove: ["auto:bug-triaging", "auto:bug-triaged", "auto:bug-pending", "auto:bug-skipped"] };
     case "continue":
       return pr ? { target: "pr", add: ["auto:resume"], remove: [] } : { target: "issue", add: ["auto:queued"], remove: [] };
     case "release":

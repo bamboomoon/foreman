@@ -38,7 +38,7 @@ export function TriageSettings({
   };
   return (
     <Stack gap={16}>
-      <Panel title="分诊模式与门禁" hint="在动用开发名额前独立核查 Bug，拦截细枝末叶与低性价比单。首次启用时仅处理此后新打上入口标签的开放 Issue。">
+      <Panel title="分诊模式与门禁" hint="开启或恢复后也会检查历史未分诊单。已有分诊结论或带 auto:bug-triaged 的单会跳过。">
         <Setting label="运行模式" hint="仅建议：分诊后全部进待拍板，不自动打 auto:queued；自动放行：经独立核实的 P0/P1 且改动可控的缺陷自动入队">
           <SegmentedControl
             aria-label="分诊模式"
@@ -55,7 +55,7 @@ export function TriageSettings({
             ]}
           />
         </Setting>
-        <Setting label="入口标签" hint="带有其中任意标签的新开放 Issue 会自动进入分诊，回车添加；默认 auto:qa、auto:bug" error={errors.get("triage.labels")}>
+        <Setting label="入口标签" hint="开放的 Issue 命中任一标签即可参与分诊，回车添加；默认 auto:qa、auto:bug" error={errors.get("triage.labels")}>
           <TagsInput
             aria-label="入口标签"
             size="sm"

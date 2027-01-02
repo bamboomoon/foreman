@@ -329,6 +329,7 @@ try {
     await see("已保存");
     const savedTriage = calls("saveTeam").at(-1)[2].triage;
     assert.equal(savedTriage.mode, "auto");
+    assert.ok(!("since" in savedTriage));
     assert.equal(savedTriage.dailyLimit, 5);
     assert.deepEqual(savedTriage.labels, ["auto:qa", "auto:bug"]);
   });

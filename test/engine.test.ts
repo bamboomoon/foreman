@@ -632,6 +632,20 @@ describe("调度循环", () => {
     await e.command("o/r", "issue:1", "close");
     assert.equal(w.calls.at(-1), "close 1");
   });
+  it("重新分诊先记录新请求再移除已分诊和状态标签，保留来源", async () => {
+    const w = new World();
+    const task = w.queued(1);
+    const at = Date.now() + 60_000;
+    task.issue!.labels = { "auto:qa": 1, "auto:bug-triaged": 2, "auto:bug-skipped": 2 };
+    task.triage = [{ decision: "skip", severity: "low", at, triggerAt: 1, machine: "other" }];
+    const e = engine([w.project()]);
+    await e.tick();
+    w.calls = [];
+    await e.command("o/r", "issue:1", "retriage");
+    assert.ok(w.calls[0]?.startsWith(`note retriage=${at + 1} `));
+    assert.ok(w.calls[1]?.startsWith("label 1 "));
+    assert.deepEqual(task.issue!.labels, { "auto:qa": 1 });
+  });
   describe("答复并继续", () => {
     const stopped = () => {
       const w = new World();

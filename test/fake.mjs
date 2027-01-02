@@ -29,7 +29,7 @@ const agent = { model: "claude/opus", thinking: "high" };
 let team = {
   pause: "off", trunk: "main", inactiveDevs: [], devHistory: [], reviewScope: "incremental", dev: { ...agent, timeoutMinutes: 60 }, requireCi: true, ciGraceMinutes: 30, fixConflicts: true, fixAttempts: 5, reviewEnabled: true, reviewers: [{ id: "a", paused: false, model: "gone/x", timeoutMinutes: 60 }], reviewInParallel: true,
   rework: { enabled: true, rows: [{ session: "original" }, { session: "new", agent }], timeoutMinutes: 60 }, retries: 1, asks: 3, archive: true,
-  triage: { mode: "off", labels: ["auto:qa", "auto:bug"], dailyLimit: 3, timezone: "Asia/Shanghai", agent, timeoutMinutes: 30, since: 0 },
+  triage: { mode: "off", labels: ["auto:qa", "auto:bug"], dailyLimit: 3, timezone: "Asia/Shanghai", agent, timeoutMinutes: 30 },
   jobs: [{ id: "qa", name: "每日 QA", enabled: true, days: job.days, time: "03:00", timezone: job.timezone, skipUnchanged: true, prompt: "巡检 {{repo}}", timeoutMinutes: 60, issue: 21, since: 1, ...agent }],
 };
 let settings = { tool: "alma", notify: true, machine: { name: "一号机", total: 2, pause: "off", projects: [{ repo: "o/web", dir: "/code/web", issue: 9, jobs: true, triage: true, mode: "on" }] } };

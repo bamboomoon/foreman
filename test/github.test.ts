@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { claimsIn, journalOf, pullRequestFacts, workBranch, type PrNode } from "../server/forge/github.ts";
+import { GitHub, claimsIn, journalOf, pullRequestFacts, workBranch, type PrNode } from "../server/forge/github.ts";
 import { ignored, readable, readMarker } from "../server/forge/markers.ts";
 import { journalText, noteText, stopText } from "../server/forge/texts.ts";
 import { BLOCKED_REASONS, FAILED_REASONS } from "../server/model.ts";
@@ -31,6 +31,32 @@ describe("评论标记", () => {
     assert.doesNotMatch(readable("verdict", {}, "意见"), /会话请忽略/);
   });
   it("坏掉的标记当作没有", () => assert.equal(readMarker("<!-- foreman:claim {坏} -->", "claim"), undefined));
+});
+
+describe("分诊查询", () => {
+  it("翻到历史单，识别已分诊标签，按编号复核并统计后续页的放行记录", async () => {
+    const gh = new GitHub("o/r", "main");
+    const old = node({ number: 1, labels: { nodes: [{ name: "bug" }] } });
+    const done = node({ number: 2, labels: { nodes: [{ name: "bug" }, { name: "auto:bug-triaged" }] } });
+    const record = { decision: "queue", severity: "p1", at: 10, triggerAt: 1, machine: "m", autoQueued: true };
+    old.comments.nodes.push(comment(1, ignored("triage", record, "已核查")));
+    Object.assign(gh, {
+      query: async (query: string, _args: string, vars: { after?: string | null; number?: number }) => {
+        if (vars.number === 1) return { issue: old };
+        assert.match(query, /after: \$after/);
+        assert.match(query, /pageInfo \{ hasNextPage endCursor \}/);
+        if (vars.after === null) return { issues: { nodes: [done], pageInfo: { hasNextPage: true, endCursor: "next" } } };
+        assert.equal(vars.after, "next");
+        return { issues: { nodes: [old], pageInfo: page } };
+      },
+    });
+    const rows = await gh.triageCandidates(["bug"]);
+    assert.deepEqual(rows.map((c) => c.number), [2, 1]);
+    assert.equal(rows[0]!.labels["auto:bug-triaged"], 0);
+    assert.equal(rows[1]!.triage[0]?.decision, "queue");
+    assert.deepEqual(await gh.triageCandidates(["bug"], 1), [rows[1]]);
+    assert.equal(await gh.triageDailyCount(5), 1);
+  });
 });
 
 describe("PR 的事实", () => {

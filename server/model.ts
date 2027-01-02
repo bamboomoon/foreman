@@ -22,6 +22,7 @@ export type Label =
   | (typeof PR_STATUS)[number]
   | "auto:qa"
   | "auto:bug"
+  | "auto:bug-triaged"
   | "auto:pr"
   | "auto:resume"
   | "auto:release"

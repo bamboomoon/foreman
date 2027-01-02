@@ -129,6 +129,6 @@ export function triageFailedText(o: { reason: string; machine: string; report?: 
   return [
     `**Bug 自动分诊未完成：${o.reason}**`,
     ...(o.report ? [`会话说明：\n\n${quote(o.report)}`] : []),
-    `已转为 \`auto:bug-pending\` 待人工处理：确认修复请打 \`auto:queued\`，不修请打 \`auto:bug-skipped\`，或移除该标签重新分诊。（机器 ${o.machine}）`,
+    `已转为 \`auto:bug-pending\` 待人工处理：确认修复请打 \`auto:queued\`，不修请打 \`auto:bug-skipped\`，或在 Foreman 面板点“重新分诊”。（机器 ${o.machine}）`,
   ].join("\n\n");
 }

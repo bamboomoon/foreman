@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { firstError, teamSchema, type Team } from "../shared/settings.ts";
 import type { Forge } from "./forge/forge.ts";
 import { completeJobs, createRecordIssue } from "./periodic.ts";
-import { completeTriage } from "./triage.ts";
 
 export type TeamState = { status: "ready"; revision: string; values: Team } | { status: "invalid"; revision: string; error: string };
 export type SaveResult = { status: "saved"; revision: string; values: Team } | { status: "conflict" };
@@ -82,14 +81,13 @@ export class TeamStore {
     const now = Date.now();
     const prev = before.status === "ready" ? before.values : undefined;
     const jobs = await completeJobs(values.jobs, prev?.jobs ?? [], issue === undefined ? undefined : createRecordIssue(forge), now);
-    const triage = completeTriage(values.triage, prev?.triage, now);
     // 第一份历史配置也供升级前没有版本号的在途单使用。
     const devHistory = [...(prev?.devHistory ?? values.devHistory)];
     if (prev && developerVersion(prev.dev) !== developerVersion(values.dev)
       && !devHistory.some((d) => developerVersion(d) === developerVersion(prev.dev))) {
       devHistory.push(prev.dev);
     }
-    const saved = { ...values, jobs, triage, devHistory };
+    const saved = { ...values, jobs, devHistory };
     const body = renderTeam(saved);
     if (issue !== undefined) await forge.setIssueBody(issue, body);
     this.keep(repo, body);

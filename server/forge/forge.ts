@@ -80,8 +80,8 @@ export interface Forge {
   createIssue(title: string, body: string): Promise<number>;
   /** 检查登录、读写权限和基准分支；不指定分支就用仓库的默认分支 */
   inspect(trunk?: string): Promise<{ trunk: string; problems: string[] }>;
-  /** 扫描带有任一入口标签的开放 Issue，用于 Bug 自动分诊 */
-  triageCandidates?(labels: string[]): Promise<TriageCandidate[]>;
+  /** 扫描带入口标签的开放 Issue；指定编号时只复核这一张单 */
+  triageCandidates?(labels: string[], number?: number): Promise<TriageCandidate[]>;
   /** 统计自 dayStart 起全项目由自动分诊放行入队的数量（含当天已关闭/合并的） */
   triageDailyCount?(dayStart: Time): Promise<number>;
   triageClaims?(number: number): Promise<TriageClaim[]>;
